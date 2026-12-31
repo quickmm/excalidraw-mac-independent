@@ -72,7 +72,13 @@ final class SketchApp:NSObject,NSApplicationDelegate,NSMenuDelegate {
             p.prompt="打开"
             p.begin {r in if r == .OK {p.urls.forEach(self.open)}}
         case "save","saveAs":doc?.save(asNew:action=="saveAs")
+        case "aiFlow":doc?.showFlowPanel()
         case "undo","redo":
+            if let sheet=doc?.window.attachedSheet {
+                let manager = sheet.firstResponder?.undoManager
+                if action=="redo" { manager?.redo() } else { manager?.undo() }
+                return
+            }
             doc?.web.callAsyncJavaScript("desk.undo(redo)",arguments:["redo":action=="redo"],in:nil,in:.page,completionHandler:nil)
         case "png","svg","shareFile","sharePNG","copy","link":doc?.export(action)
         case "distribute":
@@ -129,6 +135,7 @@ final class SketchApp:NSObject,NSApplicationDelegate,NSMenuDelegate {
         item(app,"退出 Excalidraw","terminate:","q")
         let file=add("文件")
         item(file,"新建画稿","new","n");item(file,"打开…","open","o")
+        item(file,"AI 流程图…","aiFlow","f",[.command,.shift])
         let recentItem=NSMenuItem()
         recent.delegate=self;recentItem.submenu=recent;file.addItem(recentItem)
         file.addItem(.separator())

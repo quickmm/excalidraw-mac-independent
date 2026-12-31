@@ -39,7 +39,7 @@ ditto "$frameworks/Sparkle.framework" "$framework"
 if [[ "${1:-release}" == test ]]; then
   plutil -replace CFBundleIdentifier -string com.sketchdesk.tests "$contents/Info.plist"
   swiftc "${compile[@]}" "${link[@]}" -target "$(uname -m)-apple-macosx13.0" \
-    -D TESTING Sources/*.swift Tests/Smoke.swift -o "$contents/MacOS/Excalidraw"
+    -D TESTING Sources/*.swift Tests/Smoke.swift Tests/FlowKeyStoreTests.swift -o "$contents/MacOS/Excalidraw"
 else
   for arch in arm64 x86_64; do
     # New arm-only CLTs lack the x86_64 compatibility archive for parameter packs.

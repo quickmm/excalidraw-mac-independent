@@ -4,8 +4,10 @@ import {createRoot} from 'react-dom/client';
 import {createPortal} from 'react-dom';
 import {Excalidraw, MainMenu, serializeAsJSON, exportToBlob, exportToSvg, convertToExcalidrawElements, hashElementsVersion, CaptureUpdateAction} from '@excalidraw/excalidraw';
 import {deflate} from 'pako';
+import {insertFlow} from './flow.mjs';
 
 const paths={
+  sparkles:'M10 3c.5 5.8 2.9 8.3 8 9-5.1.6-7.5 3.1-8 9-.7-5.9-3-8.4-8-9 5-.7 7.3-3.2 8-9ZM19 2v6m-3-3h6m-2 11v5m-2.5-2.5h5',
   share:'M12 15V3m-4 4 4-4 4 4M7 10H5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2h-2',
   file:'M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM14 3v6h5M9 14h6M9 17h4',
   save:'M4 4h13l3 3v13H4zM8 4v6h8V4M8 20v-6h8v6',
@@ -19,6 +21,9 @@ const paths={
   new:'M5 12h14M12 5v14'
 };
 function Icon({name,size=18}){return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]}/></svg>}
+function FlowButton(){
+  return <button className="flow-action" onClick={()=>notify('aiFlow')} aria-label="AI 流程图" title="用文字生成流程图（⇧⌘F）"><Icon name="sparkles" size={17}/><span>AI 流程图</span></button>
+}
 const shareItems=[
   ['copy','复制为图片','可直接粘贴到微信或文档','copy','⇧⌘C'],
   ['link','创建分享链接','上传加密快照，在浏览器打开','link'],
@@ -54,6 +59,7 @@ function Welcome(){
     <h1>Excali<span>draw</span></h1>
     <p>选择上方工具开始绘制，或拖入现有画稿</p>
     <div className="actions">
+      <FlowButton/>
       <button onClick={()=>notify('open')}><Icon name="folder"/>打开画稿</button>
       <button onClick={sample}><Icon name="sample"/>试试示例</button>
     </div>
@@ -113,10 +119,11 @@ function Editor({initialData}){
       generateIdForFile={async()=>crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(20)),b=>b.toString(16).padStart(2,'0')).join('')}
       onLibraryChange={items=>notify('library',JSON.stringify(items))}
       UIOptions={{canvasActions:{loadScene:false,saveToActiveFile:false,export:false,saveAsImage:false,toggleTheme:true}}}
-      renderTopRightUI={()=><Share/>}>
+      renderTopRightUI={()=><div className="desk-tools"><FlowButton/><Share/></div>}>
       <MainMenu>
         {[['new','新建画稿','new','⌘N'],['open','打开画稿…','folder','⌘O'],['save','保存画稿','save','⌘S'],['png','导出 PNG…','image','⇧⌘E'],['svg','导出 SVG…','vector','']].map(([action,label,icon,key])=>
           <MainMenu.Item key={action} onSelect={()=>notify(action)} icon={<Icon name={icon}/>} shortcut={key}>{label}</MainMenu.Item>)}
+        <MainMenu.Item onSelect={()=>notify('aiFlow')} icon={<Icon name="sparkles"/>} shortcut="⇧⌘F">AI 流程图…</MainMenu.Item>
         <MainMenu.Separator/>
         <MainMenu.DefaultItems.SearchMenu/><MainMenu.DefaultItems.CommandPalette/>
         <MainMenu.DefaultItems.Help/><MainMenu.DefaultItems.ClearCanvas/>
@@ -183,5 +190,11 @@ function undo(shiftKey){
     code:'KeyZ',key:shiftKey?'Z':'z',metaKey:true,shiftKey,bubbles:true,cancelable:true
   }));
 }
-window.desk={render,output,toast,undo,sample};
+async function addFlow(raw,direction){
+  if (!api || !window.editorReady) throw Error('请等待编辑器加载。');
+  const count=await insertFlow(api,JSON.parse(raw),direction);
+  hideTip();
+  return count;
+}
+window.desk={render,output,toast,undo,sample,addFlow};
 notify('boot');

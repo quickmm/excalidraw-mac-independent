@@ -2,7 +2,7 @@ html, body, #root { margin: 0; width:100%; height:100%; overflow:hidden; backgro
 body { font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; -webkit-user-select:none; }
 body.dark, body.dark #root { background:#121212; }
 .excalidraw { --color-primary:#6552d8; --color-primary-darker:#5543c1; --color-primary-darkest:#4232ad; }
-.excalidraw .desk-action, .desk-pop button, .desk-start button {
+.excalidraw .desk-action, .excalidraw .flow-action, .desk-pop button, .desk-start button {
   cursor:pointer; border:0; display:flex; align-items:center; justify-content:center;
   font:500 13px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
   transition:background .14s,color .14s; outline-offset:3px; -webkit-user-select:none;
@@ -12,6 +12,21 @@ body.dark, body.dark #root { background:#121212; }
   box-shadow:0 2px 4px #2c185515, inset 0 1px 1px #ffffff45;
 }
 .excalidraw .desk-action:hover, .excalidraw .desk-action[aria-expanded=true] { background:#5341bd; }
+.desk-tools { display:flex; align-items:center; gap:8px; }
+.excalidraw button.flow-action {
+  height:36px; padding:0 12px; gap:6px; white-space:nowrap; border-radius:10px;
+  color:#5e48bd; background:#f0edff; box-shadow:inset 0 0 0 1px #5e48bd15;
+}
+.excalidraw button.flow-action:hover {background:#e5deff;}
+.dark .excalidraw button.flow-action {color:#d2c9ff;background:#37304f;}
+.dark .excalidraw button.flow-action:hover {background:#493f67;}
+@media(max-width:1130px) {
+  .desk-tools .flow-action span {display:none;}
+  .excalidraw button.flow-action {width:36px;padding:0;}
+}
+@media(max-width:966px) {
+  .desk-tools .flow-action {display:none;}
+}
 .desk-shade { position:fixed; inset:0; z-index:10005; }
 .desk-pop {
   position:fixed; background:#fff; border-radius:15px; color:#242430; padding:7px; width:244px;
@@ -43,3 +58,6 @@ body.dark, body.dark #root { background:#121212; }
 .dark .desk-start button {background:#332e51;color:#d3caff;}
 .dark .desk-start button+button {background:#292931;color:#dbdae6;}
 .dark .desk-start button:hover {background:#4d427e;color:white;}
+.desk-start .actions .flow-action {color:#fff;background:#6552d8;box-shadow:0 3px 7px #5e43c023;}
+.desk-start .actions .flow-action:hover {background:#5440bf;}
+.desk-start .actions {white-space:nowrap;}

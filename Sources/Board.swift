@@ -14,6 +14,7 @@ final class Board: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegat
     var errorShown = false
     var exporting = false
     var picker: NSSharingServicePicker?
+    var flowPanel: FlowPanel?
     private var revision = 0
     private var backupFailure = false
     var dirty: Bool {
@@ -75,6 +76,7 @@ final class Board: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegat
         startupError(error.localizedDescription)
     }
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView){
+        flowPanel?.closeSheet()
         ready=false
         if let backup=try? Storage.read(draft),dirty { initial=backup }
         webView.load(URLRequest(url:Assets.home))
@@ -123,7 +125,7 @@ final class Board: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegat
         case "import":
             do { try Storage.validate(value);owner.board(raw:value) }
             catch { alert("无法打开画稿",error.localizedDescription) }
-        case "new","open","save","copy","png","svg","sharePNG","shareFile","link":
+        case "new","open","save","copy","png","svg","sharePNG","shareFile","link","aiFlow":
             if ready { owner.perform(action, board:self) }
         default: break
         }
@@ -153,6 +155,7 @@ final class Board: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegat
     }
     func clearDraft(){ if Storage.fm.fileExists(atPath:draft.path){try? Storage.fm.removeItem(at:draft)} }
     func windowWillClose(_ notification:Notification){
+        flowPanel?.closeSheet()
         web.configuration.userContentController.removeScriptMessageHandler(forName:"desk")
         owner.boards.removeAll{$0===self}
     }
