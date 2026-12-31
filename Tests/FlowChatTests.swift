@@ -293,7 +293,11 @@ enum FlowChatTests {
         chat.dismiss()
         try await pause()
         try must(doc.workspace.sidebar==nil && doc.web.frame.width==doc.workspace.bounds.width,"Web view did not expand")
-        @MainActor func zoomIntoStep(_ left:Double = 450, _ zoom:Double = 2) async throws {
+        // CI may start with a 922px-wide window. The no-pan fixture has to fit
+        // in the narrowest split, including the node's full width at 200%.
+        let fullSize=doc.workspace.bounds.size
+        let safeCenter=min(450,max(480,Double(fullSize.width)-455)-200)
+        @MainActor func zoomIntoStep(_ left:Double, _ zoom:Double = 2) async throws {
             _ = try await js("""
             const api=desk.testScene(),shape=api.getSceneElements().find(e=>e.customData?.deskFlow?.id==='n2');
             const zoom=\(zoom), scrollX=\(left)/zoom-shape.x-shape.width/2;
@@ -306,17 +310,18 @@ enum FlowChatTests {
             let raw = try await js("""
             const api=desk.testScene(),s=api.getAppState(),n=api.getSceneElements().find(e=>e.customData?.deskFlow?.id==='n2');
             return [s.zoom.value,s.scrollX,s.scrollY,Number(!!s.selectedElementIds[n.id]),
-                    (n.x+n.width/2+s.scrollX)*s.zoom.value,(n.y+n.height/2+s.scrollY)*s.zoom.value,innerWidth];
+                    (n.x+n.width/2+s.scrollX)*s.zoom.value,(n.y+n.height/2+s.scrollY)*s.zoom.value,innerWidth,
+                    (n.x+n.width+s.scrollX)*s.zoom.value];
             """)
-            guard let numbers=raw as? [NSNumber],numbers.count==7 else { throw DeskError("No viewport") }
+            guard let numbers=raw as? [NSNumber],numbers.count==8 else { throw DeskError("No viewport") }
             return numbers.map(\.doubleValue)
         }
         @MainActor func clickAI() async throws {
-            _ = try await js("document.querySelector('.desk-tools .flow-action').click()")
+            _ = try await js("[...document.querySelectorAll('.flow-action')].find(b=>b.getClientRects().length).click()")
             try await pause(460)
             try must(chat.visible,"AI button did not open the chat")
         }
-        try await zoomIntoStep()
+        try await zoomIntoStep(safeCenter)
         let closeup=try await viewport()
         try await snapshot("zoom-local")
         try await clickAI()
@@ -327,6 +332,7 @@ enum FlowChatTests {
         }
         try must(doc.flowPanel===chat && chat.messages.count==2 && chat.target?.target==ref,"Hide/reopen lost chat")
         try must(closeup[0]==2 && closeup[3]==1 && chat.target?.selection==["n2"],"Missing selected step")
+        try must(closeup[7]<Double(doc.web.bounds.width),"Test step is not entirely inside the visible editor")
         try await sameDetail(closeup,"Opening chat moved the user's 200% close-up")
         try await snapshot("zoom-panel")
         chat.useSelection()
@@ -341,22 +347,29 @@ enum FlowChatTests {
         chat.dismiss()
         try await pause(380)
         try await sameDetail(closeup,"Closing chat moved the canvas")
-        try await zoomIntoStep(closeup[6]-188,1.5)
+        // Reproduce the small-screen case separately. The node would be
+        // covered, so assert a minimal horizontal reveal instead of zero pan.
+        doc.window.setContentSize(NSSize(width:922,height:607))
+        try await pause(350)
+        try await zoomIntoStep(450,2)
         let right=try await viewport()
         try await clickAI()
         let adjusted=try await viewport()
-        try must(adjusted[0]==1.5 && adjusted[2]==right[2] && adjusted[3]==1 && adjusted[4]<adjusted[6] &&
+        try must(right[7]>adjusted[6] && abs(adjusted[7]-(adjusted[6]-24))<0.5 &&
+                 adjusted[0]==2 && adjusted[2]==right[2] && adjusted[3]==1 && adjusted[4]<adjusted[6] &&
                  adjusted[4]<right[4] && adjusted[5]==right[5],"Sidebar hid the selected node \(right) => \(adjusted)")
         try await snapshot("zoom-edge")
         chat.dismiss()
         try await pause(380)
         try await sameDetail(right,"Closing chat did not restore its own temporary pan")
         try await clickAI()
-        try await zoomIntoStep(385,1.75)
+        try await zoomIntoStep(315,1.75)
         let moved=try await viewport()
         chat.dismiss()
         try await pause(350)
         try await sameDetail(moved,"Closing chat overrode manual pan or zoom")
+        doc.window.setContentSize(fullSize)
+        try await pause(350)
         doc.showFlowPanel()
         try await pause(460)
         try await sameDetail(moved,"Keyboard toggle reset manual zoom")
@@ -364,7 +377,7 @@ enum FlowChatTests {
         try await pause(350)
         let located=try await viewport()
         try must(located[0]<moved[0] && located[3]==1,"Explicit title click no longer fits the diagram")
-        try await zoomIntoStep()
+        try await zoomIntoStep(safeCenter)
         try await sameDetail(closeup,"Did not return to close-up")
         print("PASS: 200% zoom and pan preserved on AI click, selection, resize, close, reopen and manual pan; edge reveal and explicit fit")
 
@@ -514,7 +527,8 @@ enum FlowChatTests {
         """
         _ = try await js("""
         const api=desk.testScene(),node=api.getSceneElements().find(e=>e.customData?.deskFlow?.id==='n2');
-        api.updateScene({appState:{zoom:{value:2.25},scrollX:410/2.25-node.x-node.width/2,
+        const centre=Math.min(410,Math.max(480,innerWidth-380)/2);
+        api.updateScene({appState:{zoom:{value:2.25},scrollX:centre/2.25-node.x-node.width/2,
           scrollY:350/2.25-node.y-node.height/2,selectedElementIds:{[node.id]:true}},captureUpdate:'NEVER'});
         """)
         try await Task.sleep(nanoseconds:300_000_000)
