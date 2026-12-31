@@ -1,0 +1,103 @@
+name: Check stable Excalidraw editor
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: excalidraw-upstream
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      available: ${{ steps.editor.outputs.available }}
+      version: ${{ steps.editor.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: node --test Tests/upstream.test.mjs
+      - id: editor
+        run: node Tools/upstream.mjs
+
+  validate:
+    needs: check
+    if: needs.check.outputs.available == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.prepare.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - id: prepare
+        env:
+          EXPECTED_EDITOR: ${{ needs.check.outputs.version }}
+        run: node Tools/upstream.mjs --apply
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      - run: npm test
+
+  # Recreate only the six allowed files on a clean runner. No executable or
+  # workspace from the build job is ever checked in, signed, or run here.
+  commit:
+    needs: [check, validate]
+    runs-on: macos-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      ref: ${{ steps.push.outputs.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Reproduce the tested candidate
+        env:
+          EXPECTED_EDITOR: ${{ needs.check.outputs.version }}
+          EXPECTED_DIGEST: ${{ needs.validate.outputs.digest }}
+        run: |
+          test -n "$EXPECTED_EDITOR"
+          test -n "$EXPECTED_DIGEST"
+          node Tools/upstream.mjs --apply
+          git add -- package.json package-lock.json Info.plist Guide.txt README.md RELEASE_NOTES.md
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Update Excalidraw editor to $EXPECTED_EDITOR"
+      - id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push "https://github.com/$GITHUB_REPOSITORY.git" HEAD:refs/heads/main
+          echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  # Pushes made with GITHUB_TOKEN do not trigger a second automatic push run.
+  release:
+    needs: commit
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      ref: ${{ needs.commit.outputs.ref }}
+    secrets: inherit

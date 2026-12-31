@@ -1,0 +1,45 @@
+html, body, #root { margin: 0; width:100%; height:100%; overflow:hidden; background:#fff; }
+body { font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; -webkit-user-select:none; }
+body.dark, body.dark #root { background:#121212; }
+.excalidraw { --color-primary:#6552d8; --color-primary-darker:#5543c1; --color-primary-darkest:#4232ad; }
+.excalidraw .desk-action, .desk-pop button, .desk-start button {
+  cursor:pointer; border:0; display:flex; align-items:center; justify-content:center;
+  font:500 13px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
+  transition:background .14s,color .14s; outline-offset:3px; -webkit-user-select:none;
+}
+.excalidraw button.desk-action {
+  height:36px; background:#6552d8; color:white; gap:7px; padding:0 14px; border-radius:10px;
+  box-shadow:0 2px 4px #2c185515, inset 0 1px 1px #ffffff45;
+}
+.excalidraw .desk-action:hover, .excalidraw .desk-action[aria-expanded=true] { background:#5341bd; }
+.desk-shade { position:fixed; inset:0; z-index:10005; }
+.desk-pop {
+  position:fixed; background:#fff; border-radius:15px; color:#242430; padding:7px; width:244px;
+  box-shadow:0 0 0 1px #261c550e,0 3px 7px #261c550c,0 13px 40px #261c5521;
+}
+.desk-pop button { width:100%; padding:10px; border-radius:9px; text-align:left; justify-content:flex-start; gap:12px; color:inherit; background:none; }
+.desk-pop button svg { color:#6552d8; flex:none; }
+.desk-pop button:hover, .desk-pop button:focus-visible { background:#f2f0ff; }
+.desk-pop small { font-weight:400; color:#818190; display:block; margin-top:3px; font-size:11.5px; }
+.desk-pop hr { height:1px; border:none; margin:5px 7px; background:#ecebf3; }
+.desk-pop kbd { margin-left:auto; color:#888897; font:12px -apple-system,sans-serif; }
+.dark .desk-pop { background:#28282f; color:#fbfaff; box-shadow:0 0 0 1px #ffffff24,0 13px 40px #0007; }
+.dark .desk-pop button:hover, .dark .desk-pop button:focus-visible { background:#3c365b; }
+.dark .desk-pop button svg { color:#b4a8ff; }
+.dark .desk-pop hr { background:#404048; }
+.dark .desk-pop small,.dark .desk-pop kbd { color:#b2b1bf; }
+.desk-start { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); pointer-events:none; text-align:center; z-index:2; color:#2c2945; }
+.desk-start .desk-logo { display:block; margin:0 auto 16px; border-radius:20%; box-shadow:0 1px 2px #1e134410,0 6px 18px #35206515; }
+.desk-start h1 { margin:0; font:760 44px/1.2 -apple-system,BlinkMacSystemFont,sans-serif; letter-spacing:-1.9px; }
+.desk-start h1 span { color:#705cec; }
+.desk-start p { margin:10px 0 25px; font-size:14px; letter-spacing:.2px; color:#77748a; }
+.desk-start .actions { display:flex; gap:12px; justify-content:center; }
+.desk-start button { pointer-events:auto; border-radius:11px; color:#5d49ce; min-height:39px; padding:0 16px; background:#f0edff; gap:8px; }
+.desk-start button+button { color:#514e65; background:#f5f5f8; }
+.desk-start button:hover { background:#e3ddff; color:#533ec1; }
+.dark .desk-start {color:#eeeef9;}
+.dark .desk-start h1 span { color:#aba1ff; }
+.dark .desk-start p {color:#aaa7b9;}
+.dark .desk-start button {background:#332e51;color:#d3caff;}
+.dark .desk-start button+button {background:#292931;color:#dbdae6;}
+.dark .desk-start button:hover {background:#4d427e;color:white;}

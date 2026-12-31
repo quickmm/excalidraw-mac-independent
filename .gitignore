@@ -1,0 +1,15 @@
+/build/
+/node_modules/
+.DS_Store
+*.p12
+*.p8
+*.key
+*.pem
+*.mobileprovision
+*.dmg
+*.zip
+*.excalidraw
+.env
+.env.*
+*.secret
+*.log
