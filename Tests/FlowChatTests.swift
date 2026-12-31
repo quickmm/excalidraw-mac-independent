@@ -65,7 +65,7 @@ enum FlowChatTests {
         _ = try await js("(document.querySelector('.desk-start .flow-action') || document.querySelector('.desk-tools .flow-action')).click()")
         try await pause(500)
         guard let chat=doc.flowPanel, chat.visible, doc.window.attachedSheet==nil, let sidebar=doc.workspace.sidebar,
-              let editor=chat.editor else {throw DeskError("Missing nonmodal right-hand chat")}
+              let editor=chat.editor as? ChatEditor else {throw DeskError("Missing nonmodal right-hand chat")}
         try must(sidebar.frame.minX==doc.web.frame.maxX && sidebar.frame.width>=316 && doc.web.frame.width>=480,"Invalid split")
         try await snapshot("flow-welcome")
         guard let newline=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:.shift,timestamp:0,
@@ -73,6 +73,43 @@ enum FlowChatTests {
               let enter=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,
                windowNumber:doc.window.windowNumber,context:nil,characters:"\r",charactersIgnoringModifiers:"\r",isARepeat:false,keyCode:36)
               else {throw DeskError("Missing test events")}
+        let implicit = NSRange(location:NSNotFound,length:0)
+        @MainActor func mark(_ value:String) {
+            editor.setMarkedText(value,selectedRange:NSRange(location:value.utf16.count,length:0),replacementRange:implicit)
+        }
+        try must(editor.showsPlaceholder && editor.placeholder.contains("描述想画"),"Initial hint missing")
+        mark("d")
+        try must(editor.hasMarkedText() && !editor.showsPlaceholder,"Hint overlapped first marked character")
+        mark("d'd'd")
+        try await snapshot("ime-composing")
+        try must(editor.string=="d'd'd" && editor.hasMarkedText() && !editor.showsPlaceholder,"Hint overlapped Pinyin")
+        chat.send()
+        try must(!chat.settings && !chat.busy && chat.messages.isEmpty,"Sent uncommitted text")
+        editor.insertText("当地的",replacementRange:editor.markedRange())
+        try await pause(80)
+        try must(!editor.hasMarkedText() && chat.draft=="当地的" && !editor.showsPlaceholder,"Candidate commit failed")
+        try await snapshot("ime-committed")
+        mark("tu")
+        chat.send()
+        try must(!chat.settings && chat.messages.isEmpty && !editor.showsPlaceholder,"Sent a partial message during composition")
+        editor.insertText("图",replacementRange:editor.markedRange())
+        try must(chat.draft=="当地的图","Second candidate overwrote committed text")
+        editor.selectAll(nil)
+        editor.deleteBackward(nil)
+        try await pause(80)
+        try must(chat.draft.isEmpty && editor.showsPlaceholder,"Deleting content did not restore hint")
+        mark("liu")
+        editor.keyDown(with:enter)
+        try must(!chat.settings && !chat.busy && chat.messages.isEmpty,"Return sent an unconfirmed candidate")
+        if editor.hasMarkedText() { editor.unmarkText() }
+        editor.selectAll(nil)
+        editor.deleteBackward(nil)
+        mark("hua")
+        editor.insertText("",replacementRange:editor.markedRange())
+        try await pause(80)
+        try must(!editor.hasMarkedText() && editor.string.isEmpty && editor.showsPlaceholder,"Cancel did not restore hint")
+        try await snapshot("ime-cleared")
+        print("PASS: native IME first key, composition, Return, candidate commit, cancel, deletion and placeholder")
         editor.insertText("未发送的草稿",replacementRange:NSRange(location:0,length:0))
         editor.keyDown(with:newline)
         try must(chat.draft.contains("\n") && !chat.settings,"Shift-Return sent a message")
@@ -214,6 +251,14 @@ enum FlowChatTests {
         _ = try await js("desk.testScene().updateScene({appState:{theme:'dark'}})")
         try await snapshot("flow-dark")
         try must(sidebar.effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua,"Chat did not follow dark canvas")
+        guard let editBox=chat.editor as? ChatEditor else { throw DeskError("Missing edit composer") }
+        try must(editBox.showsPlaceholder && editBox.placeholder.contains("接下来怎么改"),"Wrong hint while editing")
+        editBox.setMarkedText("gai",selectedRange:NSRange(location:3,length:0),replacementRange:implicit)
+        chat.refresh()
+        try await snapshot("ime-dark")
+        try must(!editBox.showsPlaceholder && editBox.hasMarkedText() && editBox.string=="gai","Refreshing the chart interrupted composition")
+        editBox.insertText("",replacementRange:editBox.markedRange())
+        try must(editBox.showsPlaceholder && chat.draft.isEmpty,"Cancelling edit composition lost hint")
         chat.configure()
         try await snapshot("settings-dark")
         chat.finishSettings()

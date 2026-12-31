@@ -3,10 +3,50 @@ import Cocoa
 
 // An NSTextView keeps standard selection, paste, dictation, and the macOS input
 // method's marked text. Return confirms an IME candidate before it can send.
-private final class ChatEditor: NSTextView {
+final class ChatEditor: NSTextView {
     weak var chat: FlowPanel?
     private let localUndo = UndoManager()
     override var undoManager: UndoManager? { localUndo }
+    var placeholder = "" {
+        didSet {
+            guard placeholder != oldValue else { return }
+            setAccessibilityPlaceholderValue(placeholder)
+            needsDisplay = true
+        }
+    }
+
+    // AppKit displays marked text before it notifies the draft binding. Draw
+    // the hint on the same surface, using the actual contents at paint time.
+    var showsPlaceholder: Bool {
+        !placeholder.isEmpty && string.isEmpty && !hasMarkedText()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard showsPlaceholder else { return }
+        var origin=textContainerOrigin
+        origin.x += textContainer?.lineFragmentPadding ?? 0
+        (placeholder as NSString).draw(at:origin,withAttributes:[
+            .font:font ?? NSFont.systemFont(ofSize:14), .foregroundColor:NSColor.secondaryLabelColor
+        ])
+    }
+
+    // Invalidate the full hint, including the portion beyond the first glyph.
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string,selectedRange:selectedRange,replacementRange:replacementRange)
+        needsDisplay = true
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        needsDisplay = true
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        needsDisplay = true
+    }
+
     override func keyDown(with event: NSEvent) {
         if !hasMarkedText() {
             if event.keyCode == 36 || event.keyCode == 76 {
@@ -85,9 +125,11 @@ struct FlowInputView: NSViewRepresentable {
         return scroll
     }
     func updateNSView(_ scroll:NSScrollView,context:Context) {
-        guard let tv=scroll.documentView as? NSTextView else { return }
+        guard let tv=scroll.documentView as? ChatEditor else { return }
+        tv.placeholder = chat.target == nil ? "描述想画的流程…" : "告诉我接下来怎么改…"
         if !tv.hasMarkedText(),tv.string != chat.draft {
             tv.string=chat.draft
+            tv.needsDisplay=true
             tv.setSelectedRange(NSRange(location:tv.string.utf16.count,length:0))
             tv.undoManager?.removeAllActions()
             tv.scrollRangeToVisible(tv.selectedRange())

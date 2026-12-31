@@ -265,14 +265,7 @@ struct FlowChatView: View {
     private var composer: some View {
         VStack(spacing:8) {
             VStack(alignment:.leading,spacing:6) {
-                ZStack(alignment:.topLeading) {
-                    if chat.draft.isEmpty {
-                        Text(chat.target == nil ? "描述想画的流程…" : "告诉我接下来怎么改…")
-                            .font(.system(size:14)).foregroundColor(.secondary).padding(.top,5).padding(.leading,2)
-                            .allowsHitTesting(false)
-                    }
-                    FlowInputView(chat:chat,height:$inputHeight).frame(height:inputHeight)
-                }
+                FlowInputView(chat:chat,height:$inputHeight).frame(height:inputHeight)
                 HStack(spacing:12) {
                     providerMenu
                     Menu {

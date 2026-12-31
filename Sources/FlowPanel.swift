@@ -127,6 +127,7 @@ final class FlowPanel: NSObject, ObservableObject {
 
     func handleUndo(redo: Bool) -> Bool {
         guard visible, let first = board?.window.firstResponder as? NSTextView else { return false }
+        if first.hasMarkedText() { return true }
         let manager = first.undoManager
         if first === editor && draft.isEmpty && manager?.canUndo != true && manager?.canRedo != true {
             return false
@@ -459,7 +460,7 @@ final class FlowPanel: NSObject, ObservableObject {
     }
 
     func send() {
-        guard visible, !busy, !settings, let board, board.ready else { return }
+        guard visible, !busy, !settings, editor?.hasMarkedText() != true, let board, board.ready else { return }
         let prompt = draft.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
         guard prompt.count <= 8000, prompt.utf8.count <= 32_000 else {
