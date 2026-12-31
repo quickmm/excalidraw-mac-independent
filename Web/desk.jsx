@@ -4,7 +4,7 @@ import {createRoot} from 'react-dom/client';
 import {createPortal} from 'react-dom';
 import {Excalidraw, MainMenu, serializeAsJSON, exportToBlob, exportToSvg, convertToExcalidrawElements, hashElementsVersion, CaptureUpdateAction} from '@excalidraw/excalidraw';
 import {deflate} from 'pako';
-import {readFlow,applyFlow,focusFlow,FlowError} from './flowScene.mjs';
+import {readFlow,applyFlow,focusFlow,sidebarView,FlowError} from './flowScene.mjs';
 
 const paths={
   sparkles:'M10 3c.5 5.8 2.9 8.3 8 9-5.1.6-7.5 3.1-8 9-.7-5.9-3-8.4-8-9 5-.7 7.3-3.2 8-9ZM19 2v6m-3-3h6m-2 11v5m-2.5-2.5h5',
@@ -66,7 +66,8 @@ function Welcome(){
   </div>
 }
 let api, tipVisible = true, hideTip=()=>{}, lastMark, timer;
-let chatOpen=false, lastSelection='', chatTimer, lastCommit, fitTarget='', fitTimer;
+let chatOpen=false, lastSelection='', chatTimer, lastCommit, resizeTimer;
+let editorWidth=innerWidth, panelPan=null;
 async function sample(){
   if (!api || api.getSceneElements().length) return;
   const characters = "从灵感到发布记录想法画出原型分享成果收集反馈，再试一次";
@@ -116,7 +117,7 @@ function change(elements,s){
     }
   }
   if(lastMark===undefined){
-    lastMark=mark;window.editorReady=true;notify('ready');
+    editorWidth=innerWidth;lastMark=mark;window.editorReady=true;notify('ready');
   }else if(lastMark!==mark){
     lastMark=mark;notify('modified');
     clearTimeout(timer); timer=setTimeout(()=>notify('backup',json()),650);
@@ -210,21 +211,20 @@ function setFlowOpen(open) {
   resizeEditor();
 }
 function resizeEditor() {
-  clearTimeout(fitTimer);
-  fitTimer=setTimeout(()=>{
+  clearTimeout(resizeTimer);
+  resizeTimer=setTimeout(()=>{
     if (!api || !window.editorReady) return;
     api.refresh();
-    // On macOS the window resize notification can precede the editor's ResizeObserver.
-    // Render again at the new breakpoint, then fit the active flow in the remaining area.
-    api.updateScene({appState:{},captureUpdate:CaptureUpdateAction.NEVER});
     const state=api.getAppState();
-    if (fitTarget && !state.editingTextElement && !state.draggingElement && !state.resizingElement) {
-      try {
-        const active=readFlow(api.getSceneElements(),{},fitTarget);
-        if (active) focusFlow(api,active.elements);
-      } catch { /* The user may be replacing or deleting the active chart. */ }
-    }
-    if (!chatOpen) fitTarget='';
+    const ids=Object.keys(state.selectedElementIds).filter(k=>state.selectedElementIds[k]);
+    const step=ids.length===1 ? api.getSceneElements().find(e=>e.id===ids[0]) : null;
+    const next=sidebarView(state,editorWidth,innerWidth,chatOpen,step,panelPan);
+    editorWidth=innerWidth;
+    panelPan=next.anchor;
+    // Refresh the responsive toolbar after WKWebView changes width. Never fit a
+    // diagram, change zoom, or add an undo step in response to a sidebar resize.
+    const appState=state.scrollX===next.scrollX ? {} : {scrollX:next.scrollX};
+    api.updateScene({appState,captureUpdate:CaptureUpdateAction.NEVER});
   },110);
 }
 addEventListener('resize',resizeEditor);
@@ -256,14 +256,13 @@ async function flow(action,target='',revision='',raw='',direction='TB',commit=''
     if (action==='apply') {
       const info=await applyFlow(api,JSON.parse(raw),direction,target,revision);
       hideTip();
-      fitTarget=info.target;
       lastCommit={id:commit,before:target,mark:sceneMark()};
       return JSON.stringify({info,undo:commit});
     }
     const active=readFlow(api.getSceneElements(),api.getAppState().selectedElementIds,target);
-    if (action==='locate' || action==='undo') {
-      fitTarget=active?.info.target || '';
-      if (active) focusFlow(api,active.elements);
+    if (action==='locate' && active) {
+      panelPan=null;
+      focusFlow(api,active.elements);
     }
     const canUndo=lastCommit && lastCommit.mark===sceneMark() && lastCommit.id;
     return JSON.stringify({info:active?.info || null,undo:canUndo || ''});

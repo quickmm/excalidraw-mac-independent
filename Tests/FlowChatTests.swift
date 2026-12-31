@@ -47,10 +47,16 @@ enum FlowChatTests {
         }
         @MainActor func snapshot(_ name:String) async throws {
             try await pause(260)
+            let web=try await doc.web.takeSnapshot(configuration:nil)
+            if doc.workspace.sidebar==nil {
+                guard let data=web.tiffRepresentation,
+                      let png=NSBitmapImageRep(data:data)?.representation(using:.png,properties:[:]) else {throw DeskError("Capture failed")}
+                try png.write(to:URL(fileURLWithPath:"build/"+name+".png"))
+                return
+            }
             guard let view=doc.workspace.sidebar,
                   let rep=view.bitmapImageRepForCachingDisplay(in:view.bounds) else { throw DeskError("Missing sidebar image") }
             view.cacheDisplay(in:view.bounds,to:rep)
-            let web=try await doc.web.takeSnapshot(configuration:nil)
             let pixelSize=doc.workspace.bounds.size
             let combined=NSImage(size:pixelSize)
             combined.lockFocus()
@@ -287,9 +293,80 @@ enum FlowChatTests {
         chat.dismiss()
         try await pause()
         try must(doc.workspace.sidebar==nil && doc.web.frame.width==doc.workspace.bounds.width,"Web view did not expand")
-        doc.showFlowPanel()
-        try await pause(420)
+        @MainActor func zoomIntoStep(_ left:Double = 450, _ zoom:Double = 2) async throws {
+            _ = try await js("""
+            const api=desk.testScene(),shape=api.getSceneElements().find(e=>e.customData?.deskFlow?.id==='n2');
+            const zoom=\(zoom), scrollX=\(left)/zoom-shape.x-shape.width/2;
+            const scrollY=(innerHeight/2)/zoom-shape.y-shape.height/2;
+            api.updateScene({appState:{zoom:{value:zoom},scrollX,scrollY,selectedElementIds:{[shape.id]:true}},captureUpdate:'NEVER'});
+            """)
+            try await pause(200)
+        }
+        @MainActor func viewport() async throws -> [Double] {
+            let raw = try await js("""
+            const api=desk.testScene(),s=api.getAppState(),n=api.getSceneElements().find(e=>e.customData?.deskFlow?.id==='n2');
+            return [s.zoom.value,s.scrollX,s.scrollY,Number(!!s.selectedElementIds[n.id]),
+                    (n.x+n.width/2+s.scrollX)*s.zoom.value,(n.y+n.height/2+s.scrollY)*s.zoom.value,innerWidth];
+            """)
+            guard let numbers=raw as? [NSNumber],numbers.count==7 else { throw DeskError("No viewport") }
+            return numbers.map(\.doubleValue)
+        }
+        @MainActor func clickAI() async throws {
+            _ = try await js("document.querySelector('.desk-tools .flow-action').click()")
+            try await pause(460)
+            try must(chat.visible,"AI button did not open the chat")
+        }
+        try await zoomIntoStep()
+        let closeup=try await viewport()
+        try await snapshot("zoom-local")
+        try await clickAI()
+        @MainActor func sameDetail(_ expected:[Double],_ reason:String) async throws {
+            let now=try await viewport()
+            try must(zip(expected.prefix(6),now).allSatisfy { abs($0-$1)<0.01 },
+                     "\(reason), expected \(expected), saw \(now)")
+        }
         try must(doc.flowPanel===chat && chat.messages.count==2 && chat.target?.target==ref,"Hide/reopen lost chat")
+        try must(closeup[0]==2 && closeup[3]==1 && chat.target?.selection==["n2"],"Missing selected step")
+        try await sameDetail(closeup,"Opening chat moved the user's 200% close-up")
+        try await snapshot("zoom-panel")
+        chat.useSelection()
+        try await pause(340)
+        try await sameDetail(closeup,"Editing the selection refitted the diagram")
+        doc.workspace.resize(to:455)
+        try await pause(360)
+        try await sameDetail(closeup,"Widening the chat reset the close-up")
+        doc.workspace.resize(to:380)
+        try await pause(350)
+        try await sameDetail(closeup,"Narrowing the chat reset the close-up")
+        chat.dismiss()
+        try await pause(380)
+        try await sameDetail(closeup,"Closing chat moved the canvas")
+        try await zoomIntoStep(closeup[6]-188,1.5)
+        let right=try await viewport()
+        try await clickAI()
+        let adjusted=try await viewport()
+        try must(adjusted[0]==1.5 && adjusted[2]==right[2] && adjusted[3]==1 && adjusted[4]<adjusted[6] &&
+                 adjusted[4]<right[4] && adjusted[5]==right[5],"Sidebar hid the selected node \(right) => \(adjusted)")
+        try await snapshot("zoom-edge")
+        chat.dismiss()
+        try await pause(380)
+        try await sameDetail(right,"Closing chat did not restore its own temporary pan")
+        try await clickAI()
+        try await zoomIntoStep(385,1.75)
+        let moved=try await viewport()
+        chat.dismiss()
+        try await pause(350)
+        try await sameDetail(moved,"Closing chat overrode manual pan or zoom")
+        doc.showFlowPanel()
+        try await pause(460)
+        try await sameDetail(moved,"Keyboard toggle reset manual zoom")
+        chat.locate()
+        try await pause(350)
+        let located=try await viewport()
+        try must(located[0]<moved[0] && located[3]==1,"Explicit title click no longer fits the diagram")
+        try await zoomIntoStep()
+        try await sameDetail(closeup,"Did not return to close-up")
+        print("PASS: 200% zoom and pan preserved on AI click, selection, resize, close, reopen and manual pan; edge reveal and explicit fit")
 
         let rename = """
         const api=desk.testScene(),all=api.getSceneElementsIncludingDeleted();
@@ -325,6 +402,15 @@ enum FlowChatTests {
         }
         chat.retry()
         try await waitForReply()
+        try await sameDetail(closeup,"AI color change reset the detail view or cleared the selected node")
+        try await snapshot("zoom-edited")
+        chat.undoEdit()
+        try await waitForReply()
+        try must(chat.messages.last?.undone==true,"Could not undo detail edit")
+        try await sameDetail(closeup,"Undo refitted the local edit")
+        doc.owner.perform("redo",board:doc)
+        try await pause(400)
+        try await sameDetail(closeup,"Redo refitted the local edit")
         let firstChart=try await elements()
         try must(firstChart.contains{($0["type"] as? String=="rectangle") && ($0["backgroundColor"] as? String=="#c3fae8")},"Color was not applied")
         let before=Set(firstChart.compactMap{$0["id"] as? String})
@@ -422,8 +508,22 @@ enum FlowChatTests {
                 }
             }
         }
+        let readCamera="""
+        const s=desk.testScene().getAppState();
+        return JSON.stringify([s.zoom.value,s.scrollX,s.scrollY,s.selectedElementIds])
+        """
+        _ = try await js("""
+        const api=desk.testScene(),node=api.getSceneElements().find(e=>e.customData?.deskFlow?.id==='n2');
+        api.updateScene({appState:{zoom:{value:2.25},scrollX:410/2.25-node.x-node.width/2,
+          scrollY:350/2.25-node.y-node.height/2,selectedElementIds:{[node.id]:true}},captureUpdate:'NEVER'});
+        """)
+        try await Task.sleep(nanoseconds:300_000_000)
+        let localCamera=try await js(readCamera) as? String
         doc.showFlowPanel()
         try await Task.sleep(nanoseconds:600_000_000)
+        guard let localCamera,localCamera.hasPrefix("[2.25,"),try await js(readCamera) as? String==localCamera else {
+            throw DeskError("Opening chat for the first time reset zoom, scroll or selection")
+        }
         guard let chat=doc.flowPanel,chat.messages.isEmpty,chat.target?.count==6,chat.target?.title=="请假审批",
               !doc.dirty else {throw DeskError("Reopen must restore the chart without a transcript or edits")}
         chat.newChat()

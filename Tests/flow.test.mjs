@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {layoutFlow} from '../Web/flow.mjs';
-import {readFlow,materialize,avoidOverlap} from '../Web/flowScene.mjs';
+import {readFlow,materialize,avoidOverlap,sidebarView,viewAfterEdit} from '../Web/flowScene.mjs';
 
 const node = (id,label,type='process') => ({id,label,type});
 const link = (from,to,label='') => ({from,to,label});
@@ -219,4 +219,43 @@ test('editing a label or color preserves local coordinates, element IDs, manual 
   assert.equal(read.graph.nodes[1].color,'pink');
   assert.equal(read.arrows[0].endBinding.elementId,'right');
   assert.equal(read.labels.get('left').containerId,'left');
+});
+
+test('sidebar does not refit, only reveals an obscured selection and respects subsequent user navigation',()=>{
+  const view={width:1250,height:740,zoom:{value:2},scrollX:0,scrollY:-10};
+  const step={id:'n',type:'rectangle',x:490,y:170,width:120,height:64};
+  const still={scrollX:0,anchor:null};
+  assert.deepEqual(sidebarView(view,1250,870,true,null),still);
+  assert.deepEqual(sidebarView(view,1250,870,true,{...step,x:190}),still);
+  assert.deepEqual(sidebarView(view,1250,870,true,{...step,x:860}),still);
+  assert.ok(sidebarView(view,1250,870,true,{...step,x:580}).scrollX<0);
+  assert.deepEqual(sidebarView(view,1250,870,true,{...step,y:-210}),still);
+  assert.deepEqual(sidebarView({...view,draggingElement:step},1250,870,true,step),still);
+  const small=sidebarView(view,1250,870,true,step);
+  assert.equal((step.x+step.width+small.scrollX)*view.zoom.value,870-24);
+  const shifted={...view,scrollX:small.scrollX};
+  const smaller=sidebarView(shifted,870,740,true,step,small.anchor);
+  assert.equal((step.x+step.width+smaller.scrollX)*view.zoom.value,740-24);
+  assert.deepEqual(sidebarView({...view,scrollX:smaller.scrollX},740,1250,false,step,smaller.anchor),still);
+  assert.deepEqual(sidebarView({...shifted,scrollX:11},870,1250,false,step,small.anchor),{scrollX:11,anchor:null});
+  assert.deepEqual(sidebarView({...shifted,zoom:{value:1.4}},870,1250,false,step,small.anchor),{scrollX:shifted.scrollX,anchor:null});
+  assert.deepEqual(sidebarView(shifted,870,1250,false,{...step,id:'other'},small.anchor),{scrollX:shifted.scrollX,anchor:null});
+});
+
+test('editing an existing step preserves selection and its screen position without setting zoom',()=>{
+  const all=fixture();
+  const selectedElementIds={left:true};
+  const before=readFlow(all,selectedElementIds,chartID);
+  const view={width:820,height:710,zoom:{value:2},scrollX:-10,scrollY:24,selectedElementIds};
+  const moved=structuredClone(all);
+  Object.assign(moved[0],{x:315,y:455,width:185});
+  const after=readFlow(moved,{},chartID);
+  const next=viewAfterEdit(view,before,after,moved);
+  assert.deepEqual(next,{scrollX:-230,scrollY:-331,selectedElementIds});
+  assert.equal(next.zoom,undefined);
+  assert.deepEqual(viewAfterEdit({...view,scrollX:-555},before,after,moved),{selectedElementIds});
+  assert.deepEqual(viewAfterEdit(view,readFlow(all,{},chartID),after,moved),{selectedElementIds});
+  const deleted=moved.filter(e=>['right','tright'].includes(e.id));
+  assert.deepEqual(viewAfterEdit(view,before,readFlow(deleted,{},chartID),deleted),{selectedElementIds:{}});
+  assert.deepEqual(viewAfterEdit(view,null,after,moved),{selectedElementIds:{},selectedGroupIds:{},editingGroupId:null});
 });

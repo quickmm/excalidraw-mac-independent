@@ -86,7 +86,7 @@ struct FlowChatView: View {
                             Text("已选 \(info.selection.count)").font(.system(size:11)).foregroundColor(purple)
                         }
                     }.padding(.vertical,5).padding(.horizontal,4).contentShape(Rectangle())
-                }.buttonStyle(QuietButton()).help("在画布上定位当前流程图")
+                }.buttonStyle(QuietButton()).help("缩放到整张流程图")
             } else {
                 Label("新流程图",systemImage:"rectangle.badge.plus").padding(.leading,4).foregroundColor(.secondary)
             }

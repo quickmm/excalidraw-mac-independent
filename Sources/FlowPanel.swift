@@ -99,7 +99,7 @@ final class FlowPanel: NSObject, ObservableObject {
         guard let board, !visible else { return }
         visible = true
         board.workspace.show(self)
-        inspect(initialized ? reference : "auto", locate:true)
+        inspect(initialized ? reference : "auto")
         focus()
     }
 
@@ -383,7 +383,7 @@ final class FlowPanel: NSObject, ObservableObject {
     func refresh() {
         if visible && !busy && initialized && target != nil { inspect(reference) }
     }
-    func useSelection() { inspect("selected",locate:true) }
+    func useSelection() { inspect("selected") }
     func locate() { if target != nil { inspect(reference,locate:true) } }
 
     private func inspect(_ token: String, locate: Bool = false) {
@@ -403,7 +403,7 @@ final class FlowPanel: NSObject, ObservableObject {
                 self.undoID = result.undo ?? ""
                 self.target = result.info
                 self.initialized = true
-                if locate { self.notice = "" }
+                if locate || token=="selected" { self.notice = "" }
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 self.initialized = true

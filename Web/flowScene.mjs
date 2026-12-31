@@ -203,6 +203,56 @@ export function focusFlow(api,elements) {
   api.scrollToContent(elements,{fitToContent:true,animate:false,viewportZoomFactor});
 }
 
+// A split view changes the right edge of the canvas. Leave an already visible
+// selection exactly where it is. If the panel would cover a selected step,
+// reveal just that step horizontally, at the user's current zoom.
+export function sidebarView(state,previousWidth,width,open,step,anchor) {
+  const {scrollX:x,scrollY:y,zoom:{value:z},height}=state;
+  const keep={scrollX:x,anchor:null};
+  if (!step || !isShape(step) || state.editingTextElement || state.draggingElement ||
+      state.resizingElement || state.multiElement || !(z>0)) return keep;
+  const same=anchor && anchor.id===step.id && anchor.x===x && anchor.y===y && anchor.zoom===z &&
+    anchor.left===step.x && anchor.top===step.y;
+  if (!same && (!open || width>=previousWidth)) return keep;
+  const original=same ? anchor.original : x;
+  const available=same ? anchor.width : previousWidth;
+  if (!open || width>=available) return {scrollX:original,anchor:null};
+  const left=(step.x+original)*z, right=Math.min(available,left+step.width*z);
+  const top=(step.y+y)*z,bottom=top+step.height*z;
+  if (top>=height || bottom<=0 || left>=available || left<0) return keep;
+  if (right<=width) return {scrollX:original,anchor:null};
+  // A step wider than the viewport can't fit. Keep its centre in sight
+  // without zooming out or trying to fit the rest of the chart.
+  const shift=right-left<=width-48 ? right-width+24 : Math.max(0,(left+right-width)/2);
+  const scrollX=original-shift/z;
+  return {scrollX,anchor:{id:step.id,x:scrollX,y,zoom:z,left:step.x,top:step.y,original,width:available}};
+}
+
+// Preserve the live selection and keep a selected node under the same point
+// on screen if a structural edit changes its layout. Never follow a node the
+// user already panned away from while the reply was in flight.
+export function viewAfterEdit(state,previous,result,elements) {
+  if (!previous) return {selectedElementIds:{},selectedGroupIds:{},editingGroupId:null};
+  const selectedElementIds={};
+  for (const item of elements) {
+    if (!item.isDeleted && state.selectedElementIds[item.id]===true) selectedElementIds[item.id]=true;
+  }
+  const next={selectedElementIds};
+  if (previous.info.selection.length!==1) return next;
+  const id=previous.info.selection[0];
+  const old=previous.shapes[previous.graph.nodes.findIndex(n=>n.id===id)];
+  const current=result.shapes[result.graph.nodes.findIndex(n=>n.id===id)];
+  if (!old || !current) return next;
+  if (state.selectedElementIds[old.id]===true) selectedElementIds[current.id]=true;
+  const cx=old.x+old.width/2, cy=old.y+old.height/2;
+  const x=(cx+state.scrollX)*state.zoom.value, y=(cy+state.scrollY)*state.zoom.value;
+  if (x>=0 && x<state.width && y>=0 && y<state.height) {
+    next.scrollX=state.scrollX+(cx-(current.x+current.width/2));
+    next.scrollY=state.scrollY+(cy-(current.y+current.height/2));
+  }
+  return next;
+}
+
 // Respect a chart's original placement. If an edit makes it grow into its neighbours,
 // slide just this chart along the nearest free axis. Never move unrelated drawings.
 export function avoidOverlap(before,after,obstacles) {
@@ -271,11 +321,9 @@ export async function applyFlow(api,graph,axis,target,revision) {
   if (result.graph.nodes.length!==graph.nodes.length || result.graph.edges.length!==graph.edges.length) {
     throw new FlowError('节点或连线未能正确绑定，请简化描述后重试。');
   }
-  api.updateScene({
-    elements,
-    appState:{selectedElementIds:{},selectedGroupIds:{},editingGroupId:null},
-    captureUpdate:CaptureUpdateAction.IMMEDIATELY,
-  });
-  focusFlow(api,result.elements);
+  const appState=viewAfterEdit(state,previous,result,elements);
+  api.updateScene({elements,appState,captureUpdate:CaptureUpdateAction.IMMEDIATELY});
+  if (!previous) focusFlow(api,result.elements);
+  else result.info.selection=result.graph.nodes.filter((n,i)=>appState.selectedElementIds[result.shapes[i].id]).map(n=>n.id);
   return result.info;
 }
