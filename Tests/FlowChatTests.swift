@@ -79,11 +79,94 @@ enum FlowChatTests {
         editor.keyDown(with:enter)
         try must(chat.notice.contains("API Key") && chat.settings && !chat.busy,"Missing key guard")
         try await snapshot("flow-settings")
-        chat.secret="discarded-fixture"
+        @MainActor func waitForCheck() async throws {
+            for _ in 0..<80 where chat.checking { try await pause(25) }
+            try must(!chat.checking,"API check did not finish")
+        }
+        let unsent=chat.draft
+        try must(chat.currentModel.id=="gpt-5.4-mini" && chat.effort == .off,"Missing default model")
+        chat.testConnection()
+        guard case .failed(let problem)=chat.connection,problem.contains("API Key") else { throw DeskError("Missing-key connection guard") }
+        chat.editSecret("discarded-fixture")
+        chat.testCatalog = { provider,key in
+            try must(provider == .openAI && key=="discarded-fixture","Wrong provider or key in connection test")
+            try await pause(100)
+            return ["gpt-5.4-mini","gpt-5.4-nano","gpt-5.4","gpt-5.5","gpt-6.3-astra","gpt-4.1-mini"].map { FlowModel(provider,$0) }
+        }
+        chat.testConnection()
+        try must(chat.checking,"Missing progress indicator")
+        try await waitForCheck()
+        try must(chat.connection.succeeded && chat.availableModels.count==6,"Missing live catalog")
+        chat.showModels()
+        try await snapshot("models-openai")
+        chat.selectModel("gpt-6.3-astra")
+        try must(!chat.currentModel.levels.contains(.off) && chat.effort == .medium,"Unsupported effort displayed")
+        chat.selectEffort(.off)
+        try must(chat.effort == .medium,"Accepted unsupported effort")
+        chat.selectModel("gpt-5.4-mini")
+        chat.selectEffort(.high)
+        chat.testVerification = { model,key,effort in
+            try must(model.id=="gpt-5.4-mini" && key=="discarded-fixture" && effort == .high,"Model check used the wrong choice")
+            try await pause(100)
+        }
+        chat.testModel()
+        try await waitForCheck()
+        try must(chat.verification.succeeded && chat.connection.succeeded,"Model check did not succeed")
+        try await snapshot("settings-openai")
+        chat.selectEffort(.low)
+        try must(chat.verification == .idle && chat.connection.succeeded,"Stale test after effort switch")
+        chat.selectModel("custom-model")
+        try must(chat.currentModel.levels == [.automatic] && chat.missingModel,"Manual model not available")
+        chat.selectModel("gpt-5.4-mini")
+        try must(chat.effort == .low,"Lost per-model preference")
+        chat.editSecret("changed-fixture")
+        try must(chat.catalog==nil && chat.connection == .idle && chat.verification == .idle,"Stale account results")
+        chat.testCatalog = { provider,_ in
+            try? await Task.sleep(nanoseconds:500_000_000)
+            return [FlowModel(provider,"wrong-account")]
+        }
+        chat.testConnection()
+        try await pause(50)
         chat.choose(.deepSeek)
-        try must(chat.secret.isEmpty && !chat.saved,"Provider key isolation")
-        chat.secret="offline-fixture"
+        try await pause()
+        try must(chat.secret.isEmpty && !chat.saved && chat.catalog==nil && !chat.checking,"Provider key isolation")
+        try must(chat.currentModel.id=="deepseek-flash" && chat.currentModel.levels == [.off,.low,.high,.max],"DeepSeek presets")
+        chat.choose(.openAI)
+        try must(chat.model=="gpt-5.4-mini" && chat.effort == .low && chat.secret.isEmpty,"Lost provider preferences or retained a key")
+        chat.choose(.deepSeek)
+        chat.editSecret("offline-fixture")
+        chat.testCatalog = { provider,key in
+            try must(provider == .deepSeek && key=="offline-fixture","DeepSeek used wrong credentials")
+            try await pause(90)
+            return [FlowModel(provider,"deepseek-flash"), FlowModel(provider,"deepseek-v4-pro",advertised:["low","high","max"])]
+        }
+        chat.testConnection()
+        try await waitForCheck()
+        chat.showModels()
+        try await snapshot("models-deepseek")
+        chat.selectModel("deepseek-v4-pro")
+        chat.selectEffort(.high)
+        chat.testVerification = { _,_,_ in throw DeskError("模型权限不足") }
+        chat.testModel()
+        try await waitForCheck()
+        try must(chat.verification == .failed("模型权限不足") && chat.connection.succeeded,"Model failure misreported")
+        chat.testVerification = { model,key,level in
+            try must(model.id=="deepseek-v4-pro" && model.provider == .deepSeek &&
+                     level == .high && key=="offline-fixture","Wrong DeepSeek verification options")
+            try await pause(100)
+        }
+        chat.testModel()
+        try await waitForCheck()
+        try must(chat.verification.succeeded && chat.draft==unsent && !doc.dirty && chat.messages.isEmpty,"Tests changed the conversation or drawing")
+        try await snapshot("settings-deepseek")
         chat.finishSettings()
+        try must(try FlowKeyStore.read("deepSeek")=="offline-fixture","Verified key not saved on completion")
+        chat.configure()
+        chat.testConnection()
+        try await waitForCheck()
+        try must(chat.connection.succeeded && chat.secret.isEmpty && chat.effort == .high,"Stored key or effort lost")
+        chat.finishSettings()
+        print("PASS: two provider lists, per-model effort, verified key reuse, stale check cancellation, separate model check and connection state")
         chat.testChat = { _,_,_,_ in
             try await Task.sleep(nanoseconds:5_000_000_000)
             return FlowAnswer(reply:"不应出现",graph:first)
@@ -98,11 +181,12 @@ enum FlowChatTests {
         @MainActor func waitForReply(success:Bool=true) async throws {
             for _ in 0..<120 where chat.busy {try await pause(50)}
             try await pause(250)
-            try must(!chat.busy && chat.messages.last?.failed != success,"Chat failed: " + (chat.messages.last?.reply ?? chat.notice))
+            try must(!chat.busy,"Chat timeout, applying: \(chat.applying)")
+            try must(chat.messages.last?.failed != success,"Chat failed: " + (chat.messages.last?.reply ?? chat.notice))
         }
         let request="画一张请假审批流程图，主管审批后由人事备案，再通知员工。"
-        chat.testChat = { provider,key,_,context in
-            try must(provider == .deepSeek && key=="offline-fixture" && context.prompt==request,"Wrong first message")
+        chat.testChat = { model,key,effort,context in
+            try must(model.provider == .deepSeek && model.id=="deepseek-v4-pro" && effort == .high && key=="offline-fixture" && context.prompt==request,"Wrong first message")
             try must(context.graph==nil && context.history.isEmpty,"Unexpected graph for new chat")
             return FlowAnswer(reply:"已画好请假流程，从员工提交申请到收到通知，共四步。",graph:first)
         }
@@ -130,6 +214,9 @@ enum FlowChatTests {
         _ = try await js("desk.testScene().updateScene({appState:{theme:'dark'}})")
         try await snapshot("flow-dark")
         try must(sidebar.effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua,"Chat did not follow dark canvas")
+        chat.configure()
+        try await snapshot("settings-dark")
+        chat.finishSettings()
         _ = try await js("desk.testScene().updateScene({appState:{theme:'light'}})")
         try await pause()
         let raw=try await file()
@@ -143,8 +230,11 @@ enum FlowChatTests {
         let flowPNG=try await js("return await desk.output('png')") as! String
         try Data(base64Encoded:flowPNG)?.write(to:URL(fileURLWithPath:"build/flow-export.png"))
         try must(chat.undoID==chat.messages.last?.id.uuidString,"Missing edit undo control")
+        // Cover a minimized or fully occluded WKWebView with suspended animation frames.
+        _ = try await js("window.originalFrame=window.requestAnimationFrame;window.requestAnimationFrame=()=>0")
         chat.undoEdit()
         try await waitForReply()
+        _ = try await js("window.requestAnimationFrame=window.originalFrame;delete window.originalFrame")
         try must(!(try await file()).contains("退回修改") && chat.target?.count==4,"Single-step undo failed")
         doc.owner.perform("redo",board:doc)
         try await pause(450)
@@ -198,6 +288,9 @@ enum FlowChatTests {
         try await pause()
         try must(doc.web.frame.width>=480 && doc.workspace.sidebar!.frame.width>=316,"Narrow window clipped")
         try await snapshot("flow-small")
+        chat.configure()
+        try await snapshot("settings-small")
+        chat.finishSettings()
         let layout=try await js("""
         const api=desk.testScene(),s=api.getAppState();
         const tools=document.querySelector('.App-toolbar-container')?.getBoundingClientRect();
@@ -239,11 +332,11 @@ enum FlowChatTests {
         try await pause()
         let placed=try await doc.canvas("inspect",target:other.target)
         chat.choose(.openAI)
-        chat.secret="independent-mock"
+        chat.editSecret("independent-mock")
         chat.remember=false
         chat.finishSettings()
         chat.testChat = { selected,key,_,context in
-            try must(selected == .openAI && key=="independent-mock" && context.history.isEmpty,"Provider history leaked between services")
+            try must(selected.provider == .openAI && key=="independent-mock" && context.history.isEmpty,"Provider history leaked between services")
             try must(context.graph?.contains("部门审批")==true && context.graph?.contains("另一个主题")==false,"Another chart was sent")
             return FlowAnswer(reply:"已调整为横向布局。",graph:context.graph,direction:"LR")
         }
@@ -302,10 +395,10 @@ enum FlowChatTests {
         guard chat.target?.target.hasPrefix("selection:")==true,chat.target?.count==6 else {
             throw DeskError("Legacy selection failure " + chat.notice)
         }
-        chat.secret="offline-fixture"
+        chat.editSecret("offline-fixture")
         chat.remember=false
         chat.testChat = { provider,_,_,context in
-            guard provider == .openAI, context.graph?.contains("退回修改")==true, context.history.isEmpty else {
+            guard provider.provider == .openAI, context.graph?.contains("退回修改")==true, context.history.isEmpty else {
                 throw DeskError("Missing legacy chart or leaked prior-window history")
             }
             return FlowAnswer(reply:"已去掉退回分支，保留四个步骤。",graph:first,direction:"LR")

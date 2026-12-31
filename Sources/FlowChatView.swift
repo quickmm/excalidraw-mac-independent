@@ -17,6 +17,8 @@ struct FlowChatView: View {
     @Environment(\.colorScheme) private var scheme
     @ViewState private var inputHeight: CGFloat = 54
     @FocusState private var keyFocused: Bool
+    @FocusState private var searchFocused: Bool
+    @ViewState private var modelSearch = ""
     private var dark: Bool { scheme == .dark }
     private var purple: Color { dark ? Color(red:0.71,green:0.65,blue:1) : Color(red:0.37,green:0.28,blue:0.78) }
     private let solid = Color(red:0.40,green:0.32,blue:0.85)
@@ -28,7 +30,9 @@ struct FlowChatView: View {
     var body: some View {
         VStack(spacing:0) {
             header
-            if chat.settings {
+            if chat.choosingModel {
+                modelList
+            } else if chat.settings {
                 settings
             } else {
                 context
@@ -54,8 +58,8 @@ struct FlowChatView: View {
     private var header: some View {
         HStack(spacing:3) {
             if chat.settings {
-                tool("chevron.left","返回对话",chat.finishSettings)
-                Text("AI 设置").font(.system(size:15,weight:.semibold))
+                tool("chevron.left",chat.choosingModel ? "返回设置" : "返回对话",chat.finishSettings)
+                Text(chat.choosingModel ? "选择模型" : "AI 设置").font(.system(size:15,weight:.semibold))
                 Spacer()
             } else {
                 Image(systemName:"sparkles").font(.system(size:18,weight:.medium)).foregroundColor(purple)
@@ -63,7 +67,7 @@ struct FlowChatView: View {
                 Text("AI 流程图").font(.system(size:15,weight:.semibold))
                 Spacer(minLength:2)
                 tool("square.and.pencil","新建对话，保留画布上的图形",chat.newChat).disabled(chat.busy)
-                tool("slider.horizontal.3","设置服务商和 API Key",chat.configure).disabled(chat.busy)
+                tool("slider.horizontal.3","设置模型、思考强度和 API Key",chat.configure).disabled(chat.busy)
             }
             tool("xmark","收起对话  ⇧⌘F",chat.dismiss).disabled(chat.applying)
         }
@@ -247,7 +251,8 @@ struct FlowChatView: View {
                 }
             }
             Divider()
-            Button("API 设置…",action:chat.configure)
+            Text(verbatim:chat.model+" · "+chat.effort.label)
+            Button("模型与 API 设置…",action:chat.configure)
         } label: {
             HStack(spacing:5) {
                 Text(chat.provider == .openAI ? "ChatGPT" : "DeepSeek").fontWeight(.medium)
@@ -299,45 +304,205 @@ struct FlowChatView: View {
         }.padding(.horizontal,14).padding(.bottom,12).padding(.top,10)
     }
 
+    private var listSource: String {
+        if let items=chat.catalog, !items.isEmpty { return "账号模型 · \(items.count)" }
+        return "常用模型"
+    }
+
+    private var modelList: some View {
+        let query=modelSearch.trimmingCharacters(in:.whitespacesAndNewlines)
+        let matches=chat.availableModels.filter { query.isEmpty || $0.id.localizedCaseInsensitiveContains(query) }
+        let custom=FlowModel.validID(query) && !matches.contains(where:{$0.id==query})
+        return VStack(alignment:.leading,spacing:11) {
+            TextField("搜索模型或输入完整模型 ID",text:$modelSearch)
+                .textFieldStyle(.roundedBorder).controlSize(.large)
+                .focused($searchFocused)
+                .onSubmit {
+                    if let exact=matches.first(where:{$0.id.caseInsensitiveCompare(query) == .orderedSame}) { chat.selectModel(exact.id) }
+                    else if matches.count==1,let first=matches.first { chat.selectModel(first.id) }
+                    else if matches.isEmpty && custom { chat.selectModel(query) }
+                }
+            HStack {
+                Text(chat.provider.title).font(.system(size:12,weight:.medium))
+                Spacer()
+                Text(listSource).font(.system(size:11)).foregroundColor(.secondary)
+            }
+            if !chat.notice.isEmpty { notice }
+            ScrollView {
+                LazyVStack(spacing:3) {
+                    ForEach(matches) { entry in
+                        Button { chat.selectModel(entry.id) } label: {
+                            HStack(spacing:7) {
+                                VStack(alignment:.leading,spacing:4) {
+                                    Text(verbatim:entry.id).font(.system(size:13,weight:.medium)).lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Text(entry.levels.map(\.label).joined(separator:" · "))
+                                        .font(.system(size:11)).foregroundColor(.secondary)
+                                }
+                                Spacer(minLength:4)
+                                if chat.model==entry.id { Image(systemName:"checkmark").foregroundColor(purple) }
+                            }.padding(.horizontal,10).padding(.vertical,9)
+                                .frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                                .background(chat.model==entry.id ? purple.opacity(0.09) : .clear,in:RoundedRectangle(cornerRadius:9))
+                        }.buttonStyle(QuietButton()).help(entry.id)
+                    }
+                    if matches.isEmpty && !custom {
+                        Text("没有匹配的模型。请检查输入的模型 ID。").font(.system(size:12))
+                            .foregroundColor(.secondary).padding(.vertical,20)
+                    }
+                    if custom {
+                        Button { chat.selectModel(query) } label: {
+                            Label("使用自定义模型 "+query,systemImage:"plus.circle")
+                                .lineLimit(2).frame(maxWidth:.infinity,alignment:.leading).padding(9)
+                                .foregroundColor(purple).contentShape(Rectangle())
+                        }.buttonStyle(QuietButton())
+                    }
+                }
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            if chat.catalog?.isEmpty != false {
+                footnote("返回设置，点「测试连接」可读取当前密钥下的对话模型。")
+            }
+        }.padding(16).onAppear { searchFocused=true }.onDisappear { modelSearch="" }
+    }
+
+    private func footnote(_ text:String) -> some View {
+        Text(verbatim:text).font(.system(size:12)).foregroundColor(.secondary)
+            .lineSpacing(3).fixedSize(horizontal:false,vertical:true)
+    }
+
+    private func options<Value:Hashable>(_ title:String,_ values:[Value],selected:Value,
+                                          label:KeyPath<Value,String>,choose:@escaping (Value)->Void) -> some View {
+        HStack(spacing:3) {
+            ForEach(values,id:\.self) { value in
+                let active=value==selected
+                Button { choose(value) } label: {
+                    Text(verbatim:value[keyPath:label])
+                        .font(.system(size:12.5,weight:active ? .semibold : .medium)).lineLimit(1)
+                        .minimumScaleFactor(0.88).frame(maxWidth:.infinity,minHeight:29)
+                        .foregroundColor(active ? .white : .primary)
+                        .background(active ? solid : .clear,in:RoundedRectangle(cornerRadius:7))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(QuietButton())
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }.padding(3).background(Color.primary.opacity(dark ? 0.09 : 0.05),in:RoundedRectangle(cornerRadius:10))
+         .accessibilityElement(children:.contain).accessibilityLabel(title)
+    }
+
+    @ViewBuilder private func checkResult(_ state:FlowCheck, hint:String) -> some View {
+        switch state {
+        case .idle: footnote(hint)
+        case .working:
+            HStack(spacing:7) {
+                ProgressView().controlSize(.small)
+                footnote("正在等待服务商响应…")
+            }
+        case .passed(let result):
+            Label(result,systemImage:"checkmark.circle.fill")
+                .foregroundColor(dark ? .mint : Color(red:0.04,green:0.47,blue:0.32))
+                .font(.system(size:12,weight:.medium)).fixedSize(horizontal:false,vertical:true)
+        case .failed(let problem):
+            Label(problem,systemImage:"exclamationmark.triangle.fill").font(.system(size:12))
+                .foregroundColor(.red).fixedSize(horizontal:false,vertical:true)
+        }
+    }
+
+    private func testButton(_ label:String,_ state:FlowCheck,_ action:@escaping ()->Void) -> some View {
+        Button {
+            if state == .working { chat.cancelCheck() } else { action() }
+        } label: {
+            Text(state == .working ? "取消" : label).font(.system(size:12,weight:.medium))
+                .frame(minWidth:54,minHeight:29).padding(.horizontal,8)
+                .background(purple.opacity(0.10),in:RoundedRectangle(cornerRadius:8))
+                .foregroundColor(purple).contentShape(Rectangle())
+        }.buttonStyle(QuietButton()).fixedSize().disabled(chat.checking && state != .working)
+    }
+
+    private var credentials: some View {
+        VStack(alignment:.leading,spacing:9) {
+            HStack {
+                Text("API Key").fontWeight(.semibold)
+                Spacer()
+                Link(destination:chat.provider.keyURL) { Label("获取密钥",systemImage:"arrow.up.right") }.font(.system(size:12))
+            }
+            HStack(spacing:8) {
+                SecureField(chat.saved ? "已保存，留空继续使用" : "粘贴 API Key",
+                            text:Binding(get:{chat.secret},set:chat.editSecret))
+                    .id(chat.provider.rawValue).focused($keyFocused).textFieldStyle(.roundedBorder)
+                    .controlSize(.large).onSubmit { if !chat.checking { chat.testConnection() } }
+                    .accessibilityLabel("API Key")
+                testButton("测试连接",chat.connection,chat.testConnection)
+            }
+            checkResult(chat.connection,hint:"读取账号的模型列表，不发送对话或画稿。")
+            Toggle("验证成功后保存到本机钥匙串",isOn:$chat.remember).toggleStyle(.checkbox).font(.system(size:12))
+            if chat.saved {
+                Button(chat.pendingRemoval ? "再次点击确认移除" : "移除已存密钥",action:chat.forgetKey)
+                    .buttonStyle(.plain).foregroundColor(.red).font(.system(size:12)).disabled(chat.checking)
+            }
+            if !chat.notice.isEmpty { notice }
+        }
+    }
+
+    private var modelOptions: some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Text("模型").fontWeight(.semibold)
+                Spacer()
+                Text(listSource).font(.system(size:11)).foregroundColor(.secondary)
+            }
+            Button(action:chat.showModels) {
+                HStack(spacing:8) {
+                    Image(systemName:"cpu").foregroundColor(purple)
+                    Text(verbatim:chat.model).font(.system(size:13,weight:.medium)).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength:0)
+                    Image(systemName:"chevron.up.chevron.down").font(.system(size:11,weight:.semibold)).foregroundColor(.secondary)
+                }.padding(.horizontal,11).frame(height:36).contentShape(Rectangle())
+                    .background(surface,in:RoundedRectangle(cornerRadius:9))
+                    .overlay(RoundedRectangle(cornerRadius:9).stroke(border))
+            }.buttonStyle(QuietButton()).disabled(chat.checking).help("选择或搜索模型，也可以手动输入模型 ID")
+            if chat.missingModel && !chat.verification.succeeded {
+                footnote("列表中未找到当前模型，请重新选择或单独测试该模型。")
+            }
+            Text("思考强度").fontWeight(.semibold).padding(.top,4)
+            let levels=chat.currentModel.levels
+            if levels.count>1 {
+                options("思考强度",levels,selected:chat.effort,label:\.label,choose:chat.selectEffort)
+                    .disabled(chat.checking)
+                footnote("强度越高，响应可能越慢，消耗的额度也可能越多。")
+            } else {
+                footnote("使用模型默认设置。客户端会省略思考强度参数。")
+            }
+            HStack(alignment:.center,spacing:10) {
+                testButton("测试模型",chat.verification,chat.testModel)
+                footnote("发送一条固定的 JSON 测试消息，可能产生少量 API 费用。")
+            }.padding(.top,3)
+            if chat.verification != .idle { checkResult(chat.verification,hint:"") }
+        }
+    }
+
     @ViewBuilder private var settings: some View {
         ScrollView {
-            VStack(alignment:.leading,spacing:13) {
-                Text("服务商").fontWeight(.semibold)
-                Picker("服务商",selection:Binding(get:{chat.provider},set:chat.choose)) {
-                    ForEach(FlowProvider.allCases,id:\.rawValue) { Text($0.title).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden()
-                HStack {
-                    Text("API Key").fontWeight(.semibold)
-                    Spacer()
-                    Link(destination:chat.provider.keyURL) { Label("获取密钥",systemImage:"arrow.up.right") }.font(.system(size:12))
-                }.padding(.top,4)
-                SecureField(chat.saved ? "密钥已保存，留空继续使用" : "粘贴对应平台的 API Key",text:$chat.secret)
-                    .id(chat.provider.rawValue).focused($keyFocused).textFieldStyle(.roundedBorder)
-                    .controlSize(.large).onSubmit(chat.finishSettings)
-                Toggle("请求成功后保存到本机钥匙串",isOn:$chat.remember).toggleStyle(.checkbox).font(.system(size:12))
-                if chat.saved {
-                    Button(chat.pendingRemoval ? "再次点击确认移除" : "移除已存密钥",action:chat.forgetKey)
-                        .buttonStyle(.plain).foregroundColor(.red).font(.system(size:12))
+            VStack(alignment:.leading,spacing:16) {
+                VStack(alignment:.leading,spacing:9) {
+                    Text("服务商").fontWeight(.semibold)
+                    options("服务商",FlowProvider.allCases,selected:chat.provider,label:\.title,choose:chat.choose)
                 }
-                Text("模型（可选）").fontWeight(.semibold).padding(.top,5)
-                TextField(chat.provider.defaultModel,text:$chat.model)
-                    .textFieldStyle(.roundedBorder).controlSize(.large).onSubmit(chat.finishSettings)
-                Text("留空使用 \(chat.provider.defaultModel)。API 用量由所选服务商单独计费。")
-                    .lineSpacing(3).font(.system(size:12)).foregroundColor(.secondary)
-                    .fixedSize(horizontal:false,vertical:true)
+                credentials
                 Divider()
-                Label("发送哪些内容",systemImage:"hand.raised").fontWeight(.semibold)
-                Text("只有你发送消息时，所选平台才会收到消息、在该平台最近的五轮对话，以及当前流程图的标题、节点、选中状态和连线。其他画稿内容与图片不会发送。对话记录只保留到关闭画稿窗口。")
-                    .font(.system(size:12)).foregroundColor(.secondary).lineSpacing(4)
-                    .fixedSize(horizontal:false,vertical:true)
-                if !chat.notice.isEmpty { notice }
-            }.padding(19)
+                modelOptions
+                Divider()
+                VStack(alignment:.leading,spacing:7) {
+                    Label("隐私与用量",systemImage:"hand.raised").fontWeight(.semibold)
+                    footnote("发送对话时，所选平台会收到本条消息、同平台最近最多五轮对话和当前流程图的文字与结构。两项测试都不读取画稿或聊天记录。API 用量由服务商单独计费。")
+                }
+            }.padding(18)
         }
         .frame(maxWidth:.infinity,maxHeight:.infinity)
         .onAppear { if !chat.saved { keyFocused=true } }
         Button(action:chat.finishSettings) {
-            Text("返回对话").font(.system(size:14,weight:.medium)).frame(maxWidth:.infinity).frame(height:39)
+            Text("完成并返回对话").font(.system(size:14,weight:.medium)).frame(maxWidth:.infinity).frame(height:39)
                 .foregroundColor(.white).background(solid,in:RoundedRectangle(cornerRadius:11))
-        }.buttonStyle(.plain).padding(.horizontal,18).padding(.bottom,15).padding(.top,8)
+        }.buttonStyle(.plain).disabled(chat.checking).padding(.horizontal,18).padding(.bottom,15).padding(.top,8)
     }
 }

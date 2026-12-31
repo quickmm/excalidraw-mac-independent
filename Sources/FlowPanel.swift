@@ -14,6 +14,11 @@ struct FlowExchange: Identifiable {
     var complete: Bool { !failed && !undone && !reply.isEmpty }
 }
 
+enum FlowCheck: Equatable {
+    case idle, working, passed(String), failed(String)
+    var succeeded: Bool { if case .passed = self { return true }; return false }
+}
+
 @MainActor
 final class FlowPanel: NSObject, ObservableObject {
     weak var board: Board?
@@ -33,10 +38,30 @@ final class FlowPanel: NSObject, ObservableObject {
     @Published private(set) var undoID = ""
     @Published private(set) var scrollID = 0
     @Published var settings = false
+    @Published var choosingModel = false
     @Published var pendingRemoval = false
     @Published var draft = ""
-    @Published var secret = ""
-    @Published var model: String
+    @Published private(set) var secret = ""
+    @Published private(set) var model: String
+    @Published private(set) var effort: FlowEffort
+    @Published private(set) var catalog: [FlowModel]?
+    @Published private(set) var connection = FlowCheck.idle
+    @Published private(set) var verification = FlowCheck.idle
+    private var checkTask: Task<Void,Never>?
+    private var rememberedEfforts = [String:FlowEffort]()
+    private var lastChoices = [FlowProvider:String]()
+    private var retainedModel: FlowModel?
+    var checking: Bool { connection == .working || verification == .working }
+    var availableModels: [FlowModel] {
+        if let catalog, !catalog.isEmpty { return catalog }
+        return provider.suggestions.map { FlowModel(provider,$0) }
+    }
+    var currentModel: FlowModel {
+        if let live = catalog?.first(where:{$0.id==model}) { return live }
+        if let retainedModel, retainedModel.provider==provider && retainedModel.id==model { return retainedModel }
+        return FlowModel(provider,model)
+    }
+    var missingModel: Bool { catalog?.contains(where:{$0.id==model}) == false }
     @Published var remember = true
     @Published var direction: String
     @Published var notice = ""
@@ -46,7 +71,9 @@ final class FlowPanel: NSObject, ObservableObject {
     private var reference: String { target?.target ?? "" }
 
     #if TESTING
-    var testChat: ((FlowProvider,String,String,FlowInput) async throws -> FlowAnswer)?
+    var testChat: ((FlowModel,String,FlowEffort,FlowInput) async throws -> FlowAnswer)?
+    var testCatalog: ((FlowProvider,String) async throws -> [FlowModel])?
+    var testVerification: ((FlowModel,String,FlowEffort) async throws -> Void)?
     #endif
 
     init(board: Board) {
@@ -60,7 +87,10 @@ final class FlowPanel: NSObject, ObservableObject {
         let selected = FlowProvider(rawValue:store.string(forKey:"Flow.provider") ?? "") ?? .openAI
         provider = selected
         saved = store.bool(forKey:"Flow.hasKey." + selected.rawValue)
-        model = store.string(forKey:"Flow.model." + selected.rawValue) ?? ""
+        let previous = Self.previousModel(selected,store)
+        model = previous.id
+        retainedModel = previous
+        effort = Self.previousEffort(previous,store)
         direction = store.string(forKey:"Flow.direction") == "LR" ? "LR" : "TB"
         super.init()
     }
@@ -77,7 +107,9 @@ final class FlowPanel: NSObject, ObservableObject {
         guard visible else { return }
         visible = false
         inspection?.cancel()
+        resetChecks()
         if !applying { stop() }
+        choosingModel = false
         settings = false
         pendingRemoval = false
         secret = ""
@@ -103,14 +135,185 @@ final class FlowPanel: NSObject, ObservableObject {
         return true
     }
 
+    private static func previousModel(_ provider:FlowProvider,_ store:UserDefaults) -> FlowModel {
+        let name = store.string(forKey:"Flow.model."+provider.rawValue) ?? ""
+        let levels = store.stringArray(forKey:"Flow.levels."+provider.rawValue)
+        return FlowModel(provider,FlowModel.validID(name) ? name : "",advertised:levels)
+    }
+
+    private static func previousEffort(_ model:FlowModel,_ store:UserDefaults) -> FlowEffort {
+        if let raw=store.string(forKey:"Flow.effort."+model.provider.rawValue),
+           let level=FlowEffort(rawValue:raw), model.levels.contains(level) { return level }
+        return model.defaultEffort
+    }
+
+    private func storeOptions() {
+        let choice=currentModel
+        defaults.set(provider.rawValue,forKey:"Flow.provider")
+        defaults.set(choice.id==provider.defaultModel ? "" : choice.id,forKey:modelPreference)
+        defaults.set(effort.rawValue,forKey:"Flow.effort."+provider.rawValue)
+        if provider == .deepSeek {
+            defaults.set(choice.levels.filter{$0 != .off && $0 != .automatic}.map(\.rawValue),forKey:"Flow.levels."+provider.rawValue)
+        }
+        retainedModel=choice
+    }
+
+    private func keyForRequest() throws -> String {
+        let value=secret.trimmingCharacters(in:.whitespacesAndNewlines)
+        if !value.isEmpty { return value }
+        if saved, let value=try FlowKeyStore.read(provider.rawValue) { return value }
+        saved=false
+        defaults.removeObject(forKey:keyFlag)
+        throw DeskError("请先填写 " + provider.title + " 的 API Key。")
+    }
+
+    private func saveKey(_ value:String) throws {
+        try FlowKeyStore.save(value,for:provider.rawValue)
+        defaults.set(true,forKey:keyFlag)
+        saved=true
+        secret=""
+    }
+
+    func editSecret(_ value:String) {
+        guard !busy, secret != value else { return }
+        resetChecks()
+        secret=value
+        pendingRemoval=false
+        notice=""
+    }
+
+    func showModels() {
+        guard settings, !busy, !checking else { return }
+        choosingModel=true
+        notice=""
+    }
+
+    func selectModel(_ name:String) {
+        guard !busy else { return }
+        let next=name.trimmingCharacters(in:.whitespacesAndNewlines)
+        let token=secret.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard FlowModel.validID(next),token.isEmpty || !next.contains(token) else {
+            notice="请输入模型 ID，请勿在模型名称中填写 API 密钥。"
+            return
+        }
+        cancelCheck()
+        verification = .idle
+        rememberedEfforts[provider.rawValue+"."+model]=effort
+        model=next
+        choosingModel=false
+        let selected=currentModel
+        if let old=rememberedEfforts[provider.rawValue+"."+model],selected.levels.contains(old) { effort=old }
+        else if retainedModel?.id==next { effort=Self.previousEffort(selected,defaults) }
+        else { effort=selected.defaultEffort }
+        notice=""
+    }
+
+    func selectEffort(_ level:FlowEffort) {
+        guard !busy, level != effort, currentModel.levels.contains(level) else { return }
+        cancelCheck()
+        verification = .idle
+        effort=level
+        rememberedEfforts[provider.rawValue+"."+model]=level
+        notice=""
+    }
+
+    func cancelCheck() {
+        checkTask?.cancel()
+        checkTask=nil
+        if connection == .working { connection = .idle }
+        if verification == .working { verification = .idle }
+    }
+
+    private func resetChecks() {
+        cancelCheck()
+        connection = .idle
+        verification = .idle
+        catalog=nil
+        if !currentModel.levels.contains(effort) { effort=currentModel.defaultEffort }
+    }
+
+    func testConnection() { check(modelOnly:false) }
+    func testModel() { check(modelOnly:true) }
+
+    private func check(modelOnly:Bool) {
+        guard visible, settings, !busy, !checking else { return }
+        let key: String
+        notice=""
+        pendingRemoval=false
+        do { key=try keyForRequest() }
+        catch {
+            if modelOnly { verification = .failed(error.localizedDescription) }
+            else { connection = .failed(error.localizedDescription) }
+            return
+        }
+        let selected=provider, choice=currentModel, level=effort
+        if modelOnly { verification = .working }
+        else { connection = .working }
+        checkTask=Task { [weak self] in
+            guard let self else { return }
+            let start=ProcessInfo.processInfo.systemUptime
+            func duration() -> String {
+                let ms=Int((ProcessInfo.processInfo.systemUptime-start)*1000)
+                return ms<1000 ? "\(ms) ms" : String(format:"%.1f 秒",Double(ms)/1000)
+            }
+            do {
+                if modelOnly {
+                    #if TESTING
+                    guard let mock=self.testVerification else { throw DeskError("缺少模型测试数据。") }
+                    try await mock(choice,key,level)
+                    #else
+                    try await FlowService.testModel(key:key,model:choice,effort:level)
+                    #endif
+                    try Task.checkCancellation()
+                    self.verification = .passed("模型已响应，JSON 测试通过 · "+duration())
+                } else {
+                    let list:[FlowModel]
+                    #if TESTING
+                    guard let mock=self.testCatalog else { throw DeskError("缺少连接测试数据。") }
+                    list=try await mock(selected,key)
+                    #else
+                    list=try await FlowService.listModels(provider:selected,key:key)
+                    #endif
+                    try Task.checkCancellation()
+                    self.catalog=list
+                    if !self.currentModel.levels.contains(self.effort) {
+                        self.effort=self.currentModel.defaultEffort
+                        self.verification = .idle
+                    }
+                    let result=list.isEmpty ? "已连接，未列出对话模型" : "已连接 · \(list.count) 个对话模型"
+                    self.connection = .passed(result+" · "+duration())
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                if modelOnly { self.verification = .failed(error.localizedDescription) }
+                else {
+                    self.catalog=nil
+                    if !self.currentModel.levels.contains(self.effort) { self.effort=self.currentModel.defaultEffort }
+                    self.connection = .failed(error.localizedDescription)
+                }
+            }
+            self.checkTask=nil
+        }
+    }
+
     func choose(_ value: FlowProvider) {
         guard !busy, value != provider else { return }
+        lastChoices[provider]=model
+        rememberedEfforts[provider.rawValue+"."+model]=effort
+        resetChecks()
+        choosingModel=false
         secret = ""
         provider = value
         pendingRemoval = false
         notice = ""
         saved = defaults.bool(forKey:keyFlag)
-        model = defaults.string(forKey:modelPreference) ?? ""
+        let previous=Self.previousModel(provider,defaults)
+        retainedModel=previous
+        model=lastChoices[provider] ?? previous.id
+        let choice=currentModel
+        if let old=rememberedEfforts[provider.rawValue+"."+model],choice.levels.contains(old) { effort=old }
+        else if choice.id==previous.id { effort=Self.previousEffort(previous,defaults) }
+        else { effort=choice.defaultEffort }
         if !saved { settings = true }
     }
 
@@ -123,10 +326,10 @@ final class FlowPanel: NSObject, ObservableObject {
 
     func finishSettings() {
         guard !busy else { return }
-        let name = model.trimmingCharacters(in:.whitespacesAndNewlines)
+        if choosingModel { choosingModel=false; notice=""; return }
+        cancelCheck()
         let token = secret.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !name.lowercased().hasPrefix("sk-"), token.isEmpty || !name.contains(token),
-              name.isEmpty || name.range(of:#"\A[a-zA-Z0-9._:-]{1,128}\z"#,options:.regularExpression) != nil else {
+        guard FlowModel.validID(model),token.isEmpty || !model.contains(token) else {
             notice = "请检查模型名称，API 密钥请填在专用输入框。"
             return
         }
@@ -135,7 +338,12 @@ final class FlowPanel: NSObject, ObservableObject {
             return
         }
         secret = token
-        model = name
+        if remember && !token.isEmpty && (connection.succeeded || verification.succeeded) {
+            do { try saveKey(token) }
+            catch { notice="密钥未能保存。" + error.localizedDescription; return }
+        }
+        storeOptions()
+        choosingModel = false
         settings = false
         notice = ""
         pendingRemoval = false
@@ -145,6 +353,7 @@ final class FlowPanel: NSObject, ObservableObject {
     func forgetKey() {
         guard !busy else { return }
         guard pendingRemoval else { pendingRemoval=true; return }
+        resetChecks()
         do {
             try FlowKeyStore.remove(provider.rawValue)
             defaults.removeObject(forKey:keyFlag)
@@ -165,6 +374,7 @@ final class FlowPanel: NSObject, ObservableObject {
         draft = ""
         notice = ""
         initialized = true
+        choosingModel = false
         settings = false
         focus()
     }
@@ -258,19 +468,10 @@ final class FlowPanel: NSObject, ObservableObject {
         }
         let input = secret.trimmingCharacters(in:.whitespacesAndNewlines)
         let selected = provider
-        let name = model.trimmingCharacters(in:.whitespacesAndNewlines)
+        let choice=currentModel, level=effort, name=choice.id
         let key: String
-        do {
-            if !input.isEmpty { key = input }
-            else if saved, let stored = try FlowKeyStore.read(selected.rawValue) { key = stored }
-            else {
-                saved = false
-                defaults.removeObject(forKey:keyFlag)
-                configure()
-                notice = "请先填写 " + selected.title + " 的 API Key。消息已为你保留。"
-                return
-            }
-        } catch { configure(); notice=error.localizedDescription; return }
+        do { key=try keyForRequest() }
+        catch { configure(); notice=error.localizedDescription+" 消息已保留。"; return }
         guard !prompt.contains(key), !name.contains(key), !name.lowercased().hasPrefix("sk-"),
               prompt.range(of:#"\bsk-[A-Za-z0-9_-]{16,}"#,options:.regularExpression) == nil else {
             notice = "请从消息和模型名称中移除密钥，只把它填入 API Key 输入框。"
@@ -278,7 +479,7 @@ final class FlowPanel: NSObject, ObservableObject {
         }
         inspection?.cancel()
         initialized = true
-        let current = reference, axis = direction, saveKey = remember && !input.isEmpty
+        let current = reference, axis = direction, shouldSave = remember && !input.isEmpty
         let history = messages.filter { $0.complete && $0.provider==selected }.suffix(5)
             .map { FlowTurn(prompt:$0.prompt,reply:$0.reply) }
         let entry = FlowExchange(provider:selected,prompt:prompt)
@@ -299,9 +500,9 @@ final class FlowPanel: NSObject, ObservableObject {
                 let answer: FlowAnswer
                 #if TESTING
                 guard let mock = self.testChat else { throw DeskError("测试模式下未接入网络。") }
-                answer = try await mock(selected,key,name,context)
+                answer = try await mock(choice,key,level,context)
                 #else
-                answer = try await FlowService.chat(provider:selected,key:key,model:name,input:context)
+                answer = try await FlowService.chat(key:key,model:choice,effort:level,input:context)
                 #endif
                 try Task.checkCancellation()
                 guard board.flowPanel === self, self.visible, self.messages.last?.id==entry.id else { return }
@@ -318,16 +519,11 @@ final class FlowPanel: NSObject, ObservableObject {
                     self.direction = info.direction
                     self.undoID = result.undo ?? ""
                 }
-                self.defaults.set(selected.rawValue,forKey:"Flow.provider")
+                self.storeOptions()
                 self.defaults.set(self.direction,forKey:"Flow.direction")
-                self.defaults.set(name==selected.defaultModel ? "" : name,forKey:self.modelPreference)
-                if saveKey {
-                    do {
-                        try FlowKeyStore.save(key,for:selected.rawValue)
-                        self.saved=true
-                        self.defaults.set(true,forKey:self.keyFlag)
-                        self.secret=""
-                    } catch { self.notice="本次请求已成功，密钥未能保存。" + error.localizedDescription }
+                if shouldSave {
+                    do { try self.saveKey(key) }
+                    catch { self.notice="本次请求已成功，密钥未能保存。" + error.localizedDescription }
                 }
                 self.messages[self.messages.count-1] = completed
                 self.busy = false

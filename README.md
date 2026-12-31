@@ -1,4 +1,4 @@
-# Excalidraw for Mac 1.3.0
+# Excalidraw for Mac 1.4.0
 
 这是一个由社区独立维护的 macOS 白板客户端，与 Excalidraw 官方无隶属关系。内置 Excalidraw 0.18.1，支持离线绘图、保存可编辑文件、导出 PNG 和 SVG，以及通过系统分享面板转发。基于 Swift、AppKit、SwiftUI 和 WKWebView，适用于 macOS 13 或更高版本，支持 Apple 芯片和 Intel。
 
@@ -12,7 +12,7 @@
 
 ## 在右侧对话里画图和改图
 
-点「AI 流程图」或按 ⇧⌘F 打开右侧聊天栏，左侧画布可以继续编辑。首次使用点右上角设置，选择服务商，粘贴个人 API Key，再点「返回对话」。回车发送，Shift 加回车换行。
+点「AI 流程图」或按 ⇧⌘F 打开右侧聊天栏，左侧画布可以继续编辑。首次使用点右上角设置，选择服务商，粘贴个人 API Key，然后按下方步骤选择模型。回车发送，Shift 加回车换行。
 
 1. 先说「画一张请假审批流程图，包括员工提交、主管审批、人事备案和通知员工」。
 2. 接着说「加一个不通过的分支，退回修改后重新提交」。同一张图会更新，回复下方可撤销。
@@ -25,9 +25,17 @@
 | ChatGPT（OpenAI） | [OpenAI API Keys](https://platform.openai.com/api-keys) | [gpt-5.4-mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini) |
 | DeepSeek | [DeepSeek API Keys](https://platform.deepseek.com/api_keys) | [deepseek-flash](https://api-docs.deepseek.com/zh-cn/) |
 
-模型栏留空即可使用预设，也可以填写该平台支持 Chat Completions 和 JSON 输出的模型名称。调用可能产生费用，具体取决于平台和账户。[ChatGPT 订阅与 OpenAI API 独立计费](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform)。
+### 选择模型和测试连接
 
-只有主动发送消息时，客户端才会通过 HTTPS 把这次请求、同一平台最近最多五轮有效对话和当前目标流程图的结构发送给所选服务商。图结构包括标题、节点、颜色标记、选中节点、布局方向和连线。其他图形、图片、素材库和整个文件不会随请求发送。不要把敏感信息放入消息或流程图。可选择在请求成功后把密钥存入本机钥匙串。离线绘图、保存和导出无需密钥。
+1. 点「测试连接」读取账号的模型列表，查看耗时或错误提示。此操作只请求 [OpenAI 模型列表](https://developers.openai.com/api/reference/resources/models/methods/list)或 [DeepSeek 模型列表](https://api-docs.deepseek.com/zh-cn/api/list-models/)，不会生成内容。更改密钥或切换平台会清除上一次连接的结果。
+2. 点模型名称即能搜索账号列出的对话模型。未连接或未列出对话模型时会提供常用选项。也可输入完整模型 ID。账号列表不能保证每个模型都有调用权限或兼容 Chat Completions 和 JSON 输出。
+3. 选择「思考强度」。客户端根据 [OpenAI 对话接口](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)和已知模型的支持情况提供档位。DeepSeek 优先采用列表返回的[思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)档位。遇到未知模型会采用模型默认设置，省略未确认的参数。
+4. 可选的「测试模型」使用所选模型和强度发送一条固定消息，检查能否返回指定的 JSON，可能产生少量费用。两项测试均不读取画稿或对话。
+5. 点击「完成并返回对话」。已勾选保存时，成功通过任一测试后点完成，或首次对话成功后，密钥会存入本机钥匙串。两个服务商的密钥和模型设置分别保存。
+
+实际用量与费用取决于服务商、模型和思考强度。[ChatGPT 订阅与 OpenAI API 独立计费](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform)。
+
+只有主动发送消息时，客户端才会通过 HTTPS 把这次请求、同一平台最近最多五轮有效对话和当前目标流程图的结构发送给所选服务商。图结构包括标题、节点、颜色标记、选中节点、布局方向和连线。其他图形、图片、素材库和整个文件不会随请求发送。不要把敏感信息放入消息或流程图。离线绘图、保存和导出无需密钥。
 
 每个画稿窗口单独维护对话，收起聊天栏后仍能继续，关闭窗口即清除。保存文件只增加图形标记，不含聊天记录或 API Key。重新打开可以继续修改图形。客户端会在每次发送前重读画布，在写入前检查目标是否发生变化。若有冲突，请点「重试」。模型可以只回复文字。需要修改画布时，原生程序先校验图结构，再由 Dagre 和 Excalidraw 在本地排版、绑定和提交一次可撤销的修改。每图最多 30 个节点、50 条边。改变结构、方向或文字尺寸时可能重新排版。请检查复杂连线和判断逻辑。
 
@@ -63,7 +71,7 @@ lipo -archs build/Excalidraw.app/Contents/MacOS/Excalidraw
 
 测试需在登录图形界面的 Mac 上运行。测试 App 存储在隔离的临时目录，依次检查示例、草稿、撤销、重做、PNG、SVG、保存与重开、图片保留、链接保护以及应用自打包。测试程序只在本地生成示例快照，使用 Web Crypto 和 zlib 检验 Swift 生成的分享数据，不向线上服务上传，也不向其他人发送文件。测试截图存放在 build 目录中。
 
-AI 测试用 URLProtocol 模拟两个平台的成功、拒绝、超时和取消响应，使用内存密钥存储。图形界面测试覆盖连续对话改图、只回答不改图、画布手动编辑、并发冲突、撤销重做、选择旧图、保存重开、窗口缩放与隐私边界。测试不需要个人 API Key。
+AI 测试用 URLProtocol 模拟两个平台的成功、拒绝、超时和取消响应，使用内存密钥存储。测试覆盖分页列表、思考档位、请求参数、切换账号、连接和模型测试。图形界面测试覆盖连续对话改图、只回答不改图、画布手动编辑、并发冲突、撤销重做、选择旧图、保存重开、窗口缩放与隐私边界。测试不需要个人 API Key。
 
 ## 数据流
 

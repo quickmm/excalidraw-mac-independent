@@ -171,7 +171,7 @@ function compressedSnapshot({elements,appState,files}) {
 async function output(type){
   if(document.activeElement?.matches('textarea,input,[contenteditable=true]')){
     document.activeElement.blur();
-    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    await nextFrame();
   }
   if(type==='file')return json();
   const content=scene();
@@ -228,7 +228,15 @@ function resizeEditor() {
   },110);
 }
 addEventListener('resize',resizeEditor);
-const nextFrame = ()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+// WebKit may pause animation frames in an occluded or minimized window. A hidden
+// board must still finish edits, unlock the chat controls, and allow saving.
+const nextFrame = ()=>new Promise(resolve=>{
+  let frame;
+  const fallback=setTimeout(()=>{cancelAnimationFrame(frame);resolve()},160);
+  frame=requestAnimationFrame(()=>{
+    frame=requestAnimationFrame(()=>{clearTimeout(fallback);resolve()});
+  });
+});
 const sceneMark = ()=>fingerprint(api.getSceneElements(),api.getAppState());
 async function flow(action,target='',revision='',raw='',direction='TB',commit='') {
   try {
