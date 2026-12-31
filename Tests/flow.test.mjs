@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {layoutFlow} from '../Web/flow.mjs';
+import {readFlow,materialize,avoidOverlap} from '../Web/flowScene.mjs';
 
 const node = (id,label,type='process') => ({id,label,type});
 const link = (from,to,label='') => ({from,to,label});
@@ -109,4 +110,113 @@ test('long Chinese labels, ASCII tokens and emoji wrap without losing content',(
   assert.equal(arrows[0].label.text.replaceAll('\n',''),graph.edges[0].label);
   assert.equal(result.at(-1).text.replaceAll('\n',''),graph.title);
   assert.deepEqual(layoutFlow(graph,'TB'),result);
+});
+
+const chartID = '1234567890abcdef'.repeat(2);
+
+test('a growing diagram slides away from adjacent drawings without moving them',()=>{
+  const before=[0,0,200,400], wider=[0,0,440,400];
+  const right=[330,0,640,460], left=[-500,0,-240,400];
+  assert.deepEqual(avoidOverlap(before,before,[left,right]),[0,0]);
+  assert.deepEqual(avoidOverlap(before,wider,[right]),[-158,0]);
+  assert.deepEqual(avoidOverlap(before,wider,[right,left]),[-158,0]);
+  assert.deepEqual(avoidOverlap(before,wider,[right,[-500,0,-100,400]]),[0,-448]);
+  assert.deepEqual(avoidOverlap(before,wider,[[0,100,500,160]]),[0,0]);
+  assert.deepEqual(right,[330,0,640,460]);
+});
+const label = (containerId,text) => ({id:'t'+containerId,containerId,type:'text',text,version:1,versionNonce:10});
+function fixture(chart=chartID) {
+  const tag=(id,kind)=>chart ? {deskFlow:{chart,id,kind,axis:'LR'}} : {};
+  return [
+    {id:'left',type:'rectangle',version:1,versionNonce:11,customData:tag('n7','process'),x:100,y:100,width:175,height:68},
+    label('left','提交申请'),
+    {id:'right',type:'ellipse',version:1,versionNonce:12,customData:tag('n8','end'),x:500,y:100,width:144,height:68},
+    label('right','发布'),
+    {id:'link',type:'arrow',version:1,versionNonce:13,customData:tag(),startBinding:{elementId:'left'},endBinding:{elementId:'right'}},
+    label('link','确认'),
+    {id:'heading',type:'text',version:2,versionNonce:14,customData:tag(),text:'新申请'},
+    {id:'elsewhere',type:'text',text:'不发送的画布内容',link:'https://example.invalid',version:1},
+    {id:'photo',type:'image',fileId:'private-image-id'},
+  ];
+}
+
+test('live snapshot follows selected shapes and bound text and excludes other drawings, links and images',()=>{
+  const all=fixture();
+  const current=readFlow(all,{tright:true,elsewhere:true},chartID);
+  assert.deepEqual(current.info.selection,['n8']);
+  assert.deepEqual(current.graph.nodes,[node('n7','提交申请'),node('n8','发布','end')]);
+  assert.deepEqual(current.graph.edges,[link('n7','n8','确认')]);
+  assert.equal(current.info.direction,'LR');
+  assert.equal(current.info.target,chartID);
+  assert.equal(current.elements.length,7);
+  assert.doesNotMatch(current.info.graph,/example\.invalid|画布内容|private-image|deskFlow|versionNonce/);
+  all.at(-2).version++;
+  assert.equal(readFlow(all,{},chartID).info.revision,current.info.revision);
+  all[1].text='提交修改后的申请';
+  all[1].version++;
+  const next=readFlow(all,{},chartID);
+  assert.notEqual(next.info.revision,current.info.revision);
+  assert.equal(next.graph.nodes[0].label,all[1].text);
+  assert.equal(readFlow(all,{},'auto').info.target,chartID);
+  assert.equal(readFlow(all,{left:true},'selected').info.target,chartID);
+  assert.equal(readFlow(all,{},''),null);
+});
+
+test('untagged legacy diagrams require explicit selection and stable references survive deselection',()=>{
+  const all=fixture(null);
+  assert.equal(readFlow(all,{},'auto'),null);
+  assert.throws(()=>readFlow(all,{left:true},'selected'),/完整流程/);
+  const old=readFlow(all,{left:true,right:true,heading:true},'selected');
+  assert.equal(old.info.title,'新申请');
+  assert.equal(old.graph.edges.length,1);
+  assert.equal(old.info.count,2);
+  assert.doesNotMatch(old.info.graph,/画布内容|private-image/);
+  assert.deepEqual(readFlow(all,{},old.info.target).graph,old.graph);
+});
+
+test('unexpected bindings, locks, copies and missing targets never expand the editing scope',()=>{
+  const all=fixture();
+  assert.throws(()=>readFlow(all,{},'selected'),/选/);
+  assert.throws(()=>readFlow(all,{},'0'.repeat(32)),/找不到/);
+  assert.throws(()=>readFlow([...all,{...all[0],id:'clone'}],{},chartID),/重复/);
+  assert.throws(()=>readFlow([...all,{type:'arrow',id:'foreign',startBinding:{elementId:'left'},endBinding:{elementId:'photo'}}],{},chartID),/完整流程/);
+  const two=[...all,{...all[0],id:'other',customData:{deskFlow:{chart:'f'.repeat(32),id:'n3'}}},label('other','独立流程')];
+  assert.equal(readFlow(two,{},'auto'),null);
+  assert.throws(()=>readFlow(two,{left:true,other:true},'selected'),/一张/);
+  all[0].locked=true;
+  assert.throws(()=>readFlow(all,{},chartID),/解锁/);
+  all[0].locked=false;
+  all[1].text='文'.repeat(65);
+  assert.throws(()=>readFlow(all,{},chartID),/64/);
+});
+
+test('editing a label or color preserves local coordinates, element IDs, manual styles and arrow bindings',()=>{
+  const all=fixture();
+  all[0].backgroundColor='#cccccc';
+  all[0].link='https://example.invalid/local';
+  const old=readFlow(all,{},chartID);
+  const changed=structuredClone(old.graph);
+  changed.nodes[1].color='pink';
+  const fresh=structuredClone(old.elements);
+  // Converted elements normally come with new unrelated IDs and their own unpositioned coordinates.
+  for (const e of fresh) {
+    e.id='new-'+e.id;
+    if (e.containerId) e.containerId='new-'+e.containerId;
+    if (e.type==='arrow') {
+      e.startBinding.elementId='new-left';
+      e.endBinding.elementId='new-right';
+    }
+    if (e.type==='ellipse') e.backgroundColor='#ffdeeb';
+    if (e.type==='rectangle') { e.x=0; e.y=0; e.backgroundColor='#dbeafe'; }
+  }
+  for (const e of [...fresh,...old.elements]) if (e.type==='text') {e.width=45;e.height=19}
+  const next=materialize(old,fresh,changed,'LR',chartID,{x:12,y:9});
+  const read=readFlow(next,{},chartID);
+  assert.equal(read.shapes[0].x,100);
+  assert.equal(read.shapes[0].backgroundColor,'#cccccc');
+  assert.equal(read.shapes[0].link,all[0].link);
+  assert.equal(read.shapes[1].backgroundColor,'#ffdeeb');
+  assert.equal(read.graph.nodes[1].color,'pink');
+  assert.equal(read.arrows[0].endBinding.elementId,'right');
+  assert.equal(read.labels.get('left').containerId,'left');
 });

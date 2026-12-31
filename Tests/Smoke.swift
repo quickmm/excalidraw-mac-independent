@@ -25,6 +25,11 @@ extension SketchApp {
                 try await Task.sleep(nanoseconds:500_000_000)
                 if doc.url != nil {
                     try must(!doc.dirty,"Reopened doc marked as edited")
+                    if doc.url?.lastPathComponent=="ChatReopen.excalidraw" {
+                        try await FlowChatTests.reopen(doc)
+                        openInSecond(Storage.root.appendingPathComponent("Example.excalidraw"),doc)
+                        return
+                    }
                     let roundTrip=try await output("file")
                     try must(roundTrip.contains("从灵感到发布"),"Reopen lost text")
                     print("PASS: file reopened in second window")
@@ -58,78 +63,7 @@ extension SketchApp {
                 print("canvas count",try await inspect("return document.querySelectorAll('canvas').length") ?? 0)
                 try must(!doc.dirty,"Initial doc marked as edited")
                 try FlowKeyStoreTests.run()
-                try must((try await inspect("return document.querySelectorAll('.flow-action').length") as? Int ?? 0) >= 1,"No flow action")
-                let graph = """
-                {"title":"请假审批","nodes":[
-                    {"id":"n1","label":"员工提交申请","type":"start"},
-                    {"id":"n2","label":"主管审批","type":"process"},
-                    {"id":"n3","label":"审批通过？","type":"decision"},
-                    {"id":"n4","label":"退回修改","type":"process"},
-                    {"id":"n5","label":"人事备案","type":"process"},
-                    {"id":"n6","label":"通知员工","type":"end"}],
-                  "edges":[{"from":"n1","to":"n2","label":""},{"from":"n2","to":"n3","label":""},
-                    {"from":"n3","to":"n4","label":"否"},{"from":"n4","to":"n1","label":"重新提交"},
-                    {"from":"n3","to":"n5","label":"是"},{"from":"n5","to":"n6","label":""}]}
-                """
-                let _ = try await inspect("document.querySelector('.desk-start .flow-action').click()")
-                try await Task.sleep(nanoseconds:450_000_000)
-                guard let form=doc.flowPanel, let screen=form.sheet.contentView else { throw DeskError("Missing native flow sheet") }
-                if let rep = screen.bitmapImageRepForCachingDisplay(in:screen.bounds) {
-                    screen.cacheDisplay(in:screen.bounds,to:rep)
-                    try rep.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:"build/flow-panel.png"))
-                }
-                form.descriptionInput.string="模拟的测试请求"
-                form.descriptionInput.didChangeText()
-                form.generate()
-                try must(form.testStatus.contains("API Key"),"Missing key must not start a network operation")
-                form.secret.stringValue="offline-fixture"
-                form.providers.selectItem(at:1)
-                form.providers.sendAction(form.providers.action,to:form.providers.target)
-                try must(form.secret.stringValue.isEmpty && form.model.placeholderString==FlowProvider.deepSeek.defaultModel,"Provider key isolation")
-                form.secret.stringValue="offline-fixture"
-                form.testGenerate = { _,_,_,_ in
-                    try await Task.sleep(nanoseconds:5_000_000_000)
-                    return graph
-                }
-                form.generate()
-                form.cancelClicked()
-                try await Task.sleep(nanoseconds:100_000_000)
-                try must(form.testStatus.contains("已停止") && !doc.dirty,"Canceled operation modified the scene")
-                form.testGenerate = { provider,key,_,prompt in
-                    guard provider == .deepSeek, key == "offline-fixture", prompt == "模拟的测试请求" else {throw DeskError("Wrong simulated input")}
-                    return graph
-                }
-                form.direction.selectedSegment=0
-                form.generate()
-                for _ in 0..<80 where doc.flowPanel != nil {try await Task.sleep(nanoseconds:50_000_000)}
-                try must(doc.flowPanel == nil, "Generation failed: " + form.testStatus)
-                try await Task.sleep(nanoseconds:800_000_000)
-                try await snapshot("flow-vertical")
-                let flowRaw = try await output("file")
-                let flowDoc = try JSONSerialization.jsonObject(with:Data(flowRaw.utf8)) as! [String:Any]
-                let nodes = flowDoc["elements"] as! [[String:Any]]
-                let arrows = nodes.filter{$0["type"] as? String == "arrow"}
-                try must(arrows.count == 6 && arrows.allSatisfy{$0["startBinding"] is [String:Any] && $0["endBinding"] is [String:Any]},"Missing native bindings")
-                try must(nodes.contains{$0["type"] as? String == "diamond"} && flowRaw.contains("人事备案"),"Missing shapes")
-                try must(doc.dirty && !flowRaw.contains("offline-fixture") && !flowRaw.contains("模拟的测试请求"),"Invalid scene or leaked credentials")
-                try must(try FlowKeyStore.read("deepSeek")=="offline-fixture","Simulated key not saved")
-                try FlowKeyStore.remove("deepSeek")
-                let flowPNG = try await output("png")
-                try Data(base64Encoded:flowPNG)?.write(to:URL(fileURLWithPath:"build/flow-export.png"))
-                let result = try await inspect("return await desk.addFlow("+String(data:try JSONSerialization.data(withJSONObject:[graph]),encoding:.utf8)!+"[0], 'LR')")
-                try must(result as? Int == 6,"Bad horizontal graph")
-                try await Task.sleep(nanoseconds:500_000_000)
-                try await snapshot("flow-horizontal")
-                let second = try JSONSerialization.jsonObject(with:Data((try await output("file")).utf8)) as! [String:Any]
-                let both = second["elements"] as! [[String:Any]]
-                try must(both.count == 2*nodes.count && Set(both.compactMap{$0["id"] as? String}).count == both.count,"Flow insertion overwrote existing content")
-                for count in [nodes.count,0] {
-                    perform("undo",board:doc)
-                    try await Task.sleep(nanoseconds:250_000_000)
-                    let undone = try JSONSerialization.jsonObject(with:Data((try await output("file")).utf8)) as! [String:Any]
-                    try must((undone["elements"] as! [Any]).count == count,"One-click undo failed")
-                }
-                print("PASS: AI panel, cancel, provider switch, offline flow generation, export, two layouts, preserved content and undo")
+                try await FlowChatTests.run(doc)
                 let _ = try await inspect("desk.sample()")
                 try await Task.sleep(nanoseconds:1_500_000_000)
                 try await snapshot("example")
@@ -173,7 +107,9 @@ extension SketchApp {
                 let saved=await withCheckedContinuation { cont in doc.save(asNew:false){ok in cont.resume(returning:ok)}}
                 try must(saved && !doc.dirty && !Storage.fm.fileExists(atPath:doc.draft.path),"Save failed")
                 print("PASS: draw, draft, share menu, PNG, SVG, encrypted snapshot, save")
-                openInSecond(temp,doc)
+                let reopened=Storage.root.appendingPathComponent("ChatReopen.excalidraw")
+                try Data(contentsOf:URL(fileURLWithPath:"build/flow-example.excalidraw")).write(to:reopened)
+                openInSecond(reopened,doc)
             }catch { print("FAIL",error,error.localizedDescription);exit(1) }
         }
     }

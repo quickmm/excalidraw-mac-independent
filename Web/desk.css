@@ -8,6 +8,7 @@ body.dark, body.dark #root { background:#121212; }
   transition:background .14s,color .14s; outline-offset:3px; -webkit-user-select:none;
 }
 .excalidraw button.desk-action {
+  flex-shrink:0; white-space:nowrap;
   height:36px; background:#6552d8; color:white; gap:7px; padding:0 14px; border-radius:10px;
   box-shadow:0 2px 4px #2c185515, inset 0 1px 1px #ffffff45;
 }
@@ -61,3 +62,36 @@ body.dark, body.dark #root { background:#121212; }
 .desk-start .actions .flow-action {color:#fff;background:#6552d8;box-shadow:0 3px 7px #5e43c023;}
 .desk-start .actions .flow-action:hover {background:#5440bf;}
 .desk-start .actions {white-space:nowrap;}
+
+@media(max-width:945px) {
+  .excalidraw .App-menu_top {grid-gap:12px;}
+  .excalidraw .layer-ui__wrapper__top-right {gap:8px;}
+  .excalidraw button.desk-action {padding:0 10px;}
+}
+@media(max-width:815px) {
+  .excalidraw .desk-action span {display:none;}
+  .excalidraw .App-menu_top {grid-gap:6px;}
+  .excalidraw .App-toolbar-container {--lg-button-size:32px;}
+}
+@media(max-width:570px) {
+  .excalidraw .App-toolbar-container {--lg-button-size:29px;}
+}
+
+.flow-open .desk-tools .flow-action,.flow-open .desk-start .flow-action {display:none;}
+.compact-flow {display:none;}
+@media(max-width:966px) {
+  body:not(.flow-open) .compact-flow {position:absolute;right:18px;bottom:69px;z-index:3;display:flex;}
+  .compact-flow button {
+    border:1px solid #6c56c52b;background:#f4f1ff;color:#5c48c3;box-shadow:0 3px 10px #24164714;
+    display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;
+    height:35px;padding:0 11px;border-radius:10px;font:500 12px -apple-system,sans-serif;
+  }
+  .dark .compact-flow button {background:#37304f;color:#d2c9ff;}
+  .compact-flow button:hover {filter:brightness(.96);}
+  .compact-flow:has(+ .desk-start) {display:none !important;}
+}
+@media(max-width:600px) {
+  .desk-start .desk-logo {width:72px;height:72px;}
+  .desk-start h1 {font-size:36px;}
+  .desk-start p {font-size:13px;}
+}

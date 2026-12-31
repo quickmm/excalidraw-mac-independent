@@ -14,7 +14,7 @@ for (const family of fs.readdirSync(engine+'/fonts')) {
 const result = await build({
   entryPoints:['Web/desk.jsx'],bundle:true,minify:true,metafile:true,legalComments:'eof',
   format:'iife',target:'safari16',outfile:dir+'/desk.js',conditions:['production'],
-  define:{'process.env.NODE_ENV':'"production"','import.meta.url':'"desk://local/desk.js"'},
+  define:{'__DESK_TESTING__':JSON.stringify(process.argv[2]==='test'),'process.env.NODE_ENV':'"production"','import.meta.url':'"desk://local/desk.js"'},
   loader:{'.svg':'dataurl'},
   logLevel:'warning'
 });

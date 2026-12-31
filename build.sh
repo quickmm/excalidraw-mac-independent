@@ -23,7 +23,7 @@ contents="$product/Contents"
 resources="$contents/Resources"
 mkdir -p "$contents/MacOS" "$contents/Frameworks" "$resources" build/Excalidraw.iconset
 if [[ -e build/Web || -L build/Web ]]; then mv build/Web "$stage/old-web"; fi
-node Tools/bundle.mjs
+node Tools/bundle.mjs "${1:-release}"
 swiftc -module-cache-path build/Modules Tools/Icon.swift -o build/Icon
 build/Icon
 node Tools/icns.mjs "$resources/Excalidraw.icns"
@@ -39,7 +39,7 @@ ditto "$frameworks/Sparkle.framework" "$framework"
 if [[ "${1:-release}" == test ]]; then
   plutil -replace CFBundleIdentifier -string com.sketchdesk.tests "$contents/Info.plist"
   swiftc "${compile[@]}" "${link[@]}" -target "$(uname -m)-apple-macosx13.0" \
-    -D TESTING Sources/*.swift Tests/Smoke.swift Tests/FlowKeyStoreTests.swift -o "$contents/MacOS/Excalidraw"
+    -D TESTING Sources/*.swift Tests/Smoke.swift Tests/FlowKeyStoreTests.swift Tests/FlowChatTests.swift -o "$contents/MacOS/Excalidraw"
 else
   for arch in arm64 x86_64; do
     # New arm-only CLTs lack the x86_64 compatibility archive for parameter packs.

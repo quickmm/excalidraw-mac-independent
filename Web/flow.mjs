@@ -8,6 +8,10 @@ const styles = {
   decision: ['diamond',   '#bd6810', '#ffecb5'],
   end:      ['ellipse',   '#7048c9', '#e5dbff'],
 };
+export const palette = {
+  blue:['#3768b7','#dbeafe'], green:['#087f5b','#c3fae8'], orange:['#bd6810','#ffecb5'],
+  purple:['#7048c9','#e5dbff'], pink:['#b12c66','#ffdeeb'], gray:['#495057','#e9ecef'],
+};
 const segmenter = new Intl.Segmenter('zh', {granularity:'grapheme'});
 
 // Measure with the same local typefaces as the editor. The estimate also works
@@ -48,7 +52,8 @@ function wrap(text, size, limit, measure) {
 }
 
 function nodeBox(node, measure) {
-  const [type, strokeColor, backgroundColor] = styles[node.type];
+  const [type, stroke, fill] = styles[node.type];
+  const [strokeColor, backgroundColor] = palette[node.color] || [stroke,fill];
   const {text, width, height} = wrap(node.label, 20, type==='diamond' ? 160 : 224, measure);
   // Excalidraw confines bound text to a rectangle inscribed in each shape.
   const [w,h] = type==='diamond' ? [Math.max(212,2*(width+22)), Math.max(118,2*(height+22))] :
@@ -181,31 +186,4 @@ export function layoutFlow({title='',nodes,edges}, direction='TB') {
       fontSize:28,fontFamily:5,strokeColor:'#332d55'});
   }
   return elements;
-}
-
-export async function insertFlow(api,graph,direction) {
-  const {convertToExcalidrawElements,CaptureUpdateAction,getCommonBounds} = await import('@excalidraw/excalidraw');
-  const chars = [graph.title,...graph.nodes.map(n=>n.label),...graph.edges.map(e=>e.label)].join('');
-  await Promise.all(['Excalifont','Xiaolai'].map(font=>document.fonts.load('20px '+font,chars).catch(()=>[])));
-  const skeleton = layoutFlow(graph,direction);
-  const fresh = convertToExcalidrawElements(skeleton,{regenerateIds:true});
-  const [left,top] = getCommonBounds(fresh);
-  // Read the current scene after loading fonts so simultaneous insertions
-  // cannot overwrite one another. Retain deleted elements for undo/redo.
-  const current = api.getSceneElementsIncludingDeleted();
-  const visible = current.filter(e=>!e.isDeleted);
-  const [,oldTop,right] = getCommonBounds(visible);
-  const dx = (visible.length ? right+128 : 0)-left;
-  const dy = oldTop-top;
-  const added = fresh.map(e=>({...e,index:null,x:e.x+dx,y:e.y+dy}));
-  api.updateScene({
-    elements:[...current,...added],
-    appState:{selectedElementIds:{},selectedGroupIds:{},editingGroupId:null},
-    captureUpdate:CaptureUpdateAction.IMMEDIATELY,
-  });
-  // Leave space for Excalidraw's toolbar and the insertion message.
-  const {height} = api.getAppState();
-  const viewportZoomFactor = Math.min(0.82,Math.max(0.55,1-206/height));
-  api.scrollToContent(added,{fitToContent:true,animate:false,viewportZoomFactor});
-  return graph.nodes.length;
 }

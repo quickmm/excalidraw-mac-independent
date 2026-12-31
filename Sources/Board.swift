@@ -6,6 +6,7 @@ final class Board: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegat
     unowned let owner: SketchApp
     let window: NSWindow
     let web: WKWebView
+    let workspace = FlowWorkspace()
     var url: URL?
     var date: Date?
     let draft: URL
@@ -43,7 +44,8 @@ final class Board: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegat
         window.isReleasedWhenClosed=false
         window.delegate=self
         window.contentMinSize=NSSize(width:820,height:510)
-        window.contentView=web
+        workspace.install(web)
+        window.contentView=workspace
         window.tabbingMode = .disallowed
         window.center()
         if let previous=owner.active?.window {
@@ -54,7 +56,12 @@ final class Board: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegat
         window.representedURL=url
         dirty = !raw.isEmpty && url == nil
         if dirty && recovery == nil { backup(raw) }
+        #if TESTING
+        window.ignoresMouseEvents=true
+        window.orderBack(nil)
+        #else
         window.makeKeyAndOrderFront(nil)
+        #endif
         window.makeFirstResponder(web)
         web.load(URLRequest(url:Assets.home))
         DispatchQueue.main.asyncAfter(deadline:.now()+18){[weak self] in
@@ -76,7 +83,8 @@ final class Board: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegat
         startupError(error.localizedDescription)
     }
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView){
-        flowPanel?.closeSheet()
+        flowPanel?.dismiss()
+        flowPanel=nil
         ready=false
         if let backup=try? Storage.read(draft),dirty { initial=backup }
         webView.load(URLRequest(url:Assets.home))
@@ -120,6 +128,8 @@ final class Board: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegat
         case "modified":
             if ready {revision += 1; dirty=true}
         case "backup": if dirty && ready {backup(value)}
+        case "flowChanged": flowPanel?.refresh()
+        case "theme": workspace.followTheme(dark:value=="dark")
         case "library":
             if ready { do {try Data(value.utf8).write(to:Storage.library,options:.atomic)} catch {toast("素材库保存失败")} }
         case "import":
@@ -155,7 +165,8 @@ final class Board: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegat
     }
     func clearDraft(){ if Storage.fm.fileExists(atPath:draft.path){try? Storage.fm.removeItem(at:draft)} }
     func windowWillClose(_ notification:Notification){
-        flowPanel?.closeSheet()
+        flowPanel?.dismiss()
+        flowPanel=nil
         web.configuration.userContentController.removeScriptMessageHandler(forName:"desk")
         owner.boards.removeAll{$0===self}
     }

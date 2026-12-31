@@ -83,7 +83,9 @@ struct FlowServiceTests {
 
     private static func run(_ provider: FlowProvider = .openAI, key: String = key,
                             prompt: String = prompt, model: String = "") async throws -> String {
-        try await FlowService.generate(provider: provider, key: key, model: model, prompt: prompt, mockProtocol: Stub.self)
+        let result = try await FlowService.chat(provider: provider, key: key, model: model,
+                                                input: FlowInput(prompt: prompt), mockProtocol: Stub.self)
+        return result.graph ?? ""
     }
 
     private static func rejects(_ reply: Stub.Reply, _ expected: String, provider: FlowProvider = .openAI,
@@ -116,7 +118,9 @@ struct FlowServiceTests {
         let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
         let messages = body["messages"] as! [[String: String]]
         precondition(messages.count == 2 && messages[0]["role"] == "system" && messages[0]["content"]!.contains("JSON"))
-        precondition(messages[1] == ["role": "user", "content": prompt])
+        let current = try JSONSerialization.jsonObject(with: Data(messages[1]["content"]!.utf8)) as! [String: Any]
+        precondition(messages[1]["role"] == "user" && current["message"] as? String == prompt)
+        precondition(current["graph"] is NSNull && current["direction"] as? String == "TB")
         precondition(body["response_format"] as? [String: String] == ["type": "json_object"])
         precondition(body["temperature"] == nil && body["model"] as? String == provider.defaultModel)
         switch provider {
@@ -171,9 +175,44 @@ struct FlowServiceTests {
         await rejects(try sized(nodes: 30, edges: 51), "格式")
     }
 
+    private static func checkConversation(_ provider: FlowProvider) async throws {
+        let pairs = (1...8).map { FlowTurn(prompt:"请求 \($0)", reply:"回复 \($0)") }
+        let edit = FlowInput(prompt:"把选中这步改成绿色", history:pairs, graph:valid, selection:["b","other"], direction:"LR")
+        let colored = valid.replacingOccurrences(of: #""type":"decision""#, with: #""type":"decision","color":"green""#)
+        Stub.prepare(response("{\"reply\":\"已改为绿色。\",\"direction\":\"TB\",\"graph\":\(colored)}"))
+        let result = try await FlowService.chat(provider:provider,key:key,model:"",input:edit,mockProtocol:Stub.self)
+        precondition(result.reply == "已改为绿色。" && result.direction == "TB")
+        precondition(result.graph!.contains("green") && !result.graph!.contains("已改为绿色"))
+        let request = try JSONSerialization.jsonObject(with: Stub.sent[0].httpBody!) as! [String: Any]
+        let sent = request["messages"] as! [[String: String]]
+        precondition(sent.count == 12 && sent[1]["content"] == "请求 4" && sent[10]["content"] == "回复 8")
+        let last = try JSONSerialization.jsonObject(with: Data(sent.last!["content"]!.utf8)) as! [String: Any]
+        precondition(last["selected"] as? [String] == ["b"] && last["direction"] as? String == "LR")
+        precondition(last["message"] as? String == edit.prompt && (last["graph"] as? NSDictionary)?["title"] as? String == "申请流程")
+        Stub.prepare(response(#"{"reply":"哪一个分支？","graph":null,"direction":null}"#))
+        let question = try await FlowService.chat(provider:provider,key:key,model:"",input:edit,mockProtocol:Stub.self)
+        precondition(question.graph == nil && question.reply.contains("分支"))
+        for malformed in [#"{"reply":"","graph":null}"#, #"{"reply":"试试","direction":"html","graph":null}"#,
+                          #"{"reply":"试试","graph":{"title":"test"}}"#, #"{"reply":"a","graph":null,"js":true}"#,
+                          colored.replacingOccurrences(of: "green", with: "arbitrary")] {
+            await rejects(response(malformed), "格式", provider:provider)
+        }
+        for bad in [FlowInput(prompt:prompt, graph:valid.replacingOccurrences(of:"申请流程",with:key)),
+                    FlowInput(prompt:prompt, history:[FlowTurn(prompt:key,reply:"秘密")]),
+                    FlowInput(prompt:prompt, graph:"{}"),
+                    FlowInput(prompt:prompt, graph:valid.replacingOccurrences(of:"申请流程",with:"sk-" + String(repeating:"z",count:24)))] {
+            Stub.prepare(response())
+            do {
+                _ = try await FlowService.chat(provider:provider,key:key,model:"",input:bad,mockProtocol:Stub.self)
+                fatalError("Unexpectedly accepted invalid context")
+            } catch { precondition(Stub.sent.isEmpty && !error.localizedDescription.contains(key)) }
+        }
+    }
+
     static func main() async throws {
         for provider in FlowProvider.allCases {
             try await checkRequest(provider)
+            try await checkConversation(provider)
             await rejects(.http(401, Data((key + prompt).utf8)), "密钥", provider: provider)
             await rejects(.http(429, Data()), "额度", provider: provider)
         }

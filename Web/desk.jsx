@@ -4,7 +4,7 @@ import {createRoot} from 'react-dom/client';
 import {createPortal} from 'react-dom';
 import {Excalidraw, MainMenu, serializeAsJSON, exportToBlob, exportToSvg, convertToExcalidrawElements, hashElementsVersion, CaptureUpdateAction} from '@excalidraw/excalidraw';
 import {deflate} from 'pako';
-import {insertFlow} from './flow.mjs';
+import {readFlow,applyFlow,focusFlow,FlowError} from './flowScene.mjs';
 
 const paths={
   sparkles:'M10 3c.5 5.8 2.9 8.3 8 9-5.1.6-7.5 3.1-8 9-.7-5.9-3-8.4-8-9 5-.7 7.3-3.2 8-9ZM19 2v6m-3-3h6m-2 11v5m-2.5-2.5h5',
@@ -22,7 +22,7 @@ const paths={
 };
 function Icon({name,size=18}){return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]}/></svg>}
 function FlowButton(){
-  return <button className="flow-action" onClick={()=>notify('aiFlow')} aria-label="AI 流程图" title="用文字生成流程图（⇧⌘F）"><Icon name="sparkles" size={17}/><span>AI 流程图</span></button>
+  return <button className="flow-action" onClick={()=>notify('aiFlow')} aria-label="AI 流程图" title="打开或收起右侧 AI 对话（⇧⌘F）"><Icon name="sparkles" size={17}/><span>AI 流程图</span></button>
 }
 const shareItems=[
   ['copy','复制为图片','可直接粘贴到微信或文档','copy','⇧⌘C'],
@@ -44,7 +44,7 @@ function Share(){
     return ()=>{removeEventListener('keydown',key,true);removeEventListener('resize',close)};
   },[rect]);
   return <>
-    <button ref={anchor} className="desk-action" aria-expanded={!!rect} onClick={()=>setRect(anchor.current.getBoundingClientRect())}><Icon name="share" size={16}/>分享</button>
+    <button ref={anchor} className="desk-action" aria-label="分享" title="分享" aria-expanded={!!rect} onClick={()=>setRect(anchor.current.getBoundingClientRect())}><Icon name="share" size={16}/><span>分享</span></button>
     {rect&&createPortal(<div className="desk-shade" onPointerDown={e=>{if(e.target===e.currentTarget)setRect(null)}}>
       <div className="desk-pop" role="group" aria-label="分享画稿" style={{top:rect.bottom+10,right:innerWidth-rect.right}}>
         {shareItems.map((row,i)=>row?<button key={row[0]} onClick={()=>{setRect(null);notify(row[0])}}>
@@ -66,6 +66,7 @@ function Welcome(){
   </div>
 }
 let api, tipVisible = true, hideTip=()=>{}, lastMark, timer;
+let chatOpen=false, lastSelection='', chatTimer, lastCommit, fitTarget='', fitTimer;
 async function sample(){
   if (!api || api.getSceneElements().length) return;
   const characters = "从灵感到发布记录想法画出原型分享成果收集反馈，再试一次";
@@ -99,10 +100,21 @@ function fingerprint(elements,s){
   return [hashElementsVersion(elements),s.viewBackgroundColor,s.gridSize,s.gridStep,s.gridModeEnabled].join('/');
 }
 function change(elements,s){
-  document.body.classList.toggle('dark',s.theme==='dark');
+  if (document.body.classList.contains('dark')!==(s.theme==='dark')) {
+    document.body.classList.toggle('dark',s.theme==='dark');
+    notify('theme',s.theme);
+  }
   if(tipVisible && (elements.some(e=>!e.isDeleted)||s.activeTool.type!=='selection'||s.openSidebar||s.openMenu||s.viewBackgroundColor!=='#ffffff'))hideTip();
   if(s.isLoading || !api) return;
   const mark=fingerprint(elements,s);
+  if (chatOpen) {
+    const selection=JSON.stringify(s.selectedElementIds);
+    if (selection!==lastSelection || mark!==lastMark) {
+      lastSelection=selection;
+      clearTimeout(chatTimer);
+      chatTimer=setTimeout(()=>notify('flowChanged'),160);
+    }
+  }
   if(lastMark===undefined){
     lastMark=mark;window.editorReady=true;notify('ready');
   }else if(lastMark!==mark){
@@ -123,13 +135,14 @@ function Editor({initialData}){
       <MainMenu>
         {[['new','新建画稿','new','⌘N'],['open','打开画稿…','folder','⌘O'],['save','保存画稿','save','⌘S'],['png','导出 PNG…','image','⇧⌘E'],['svg','导出 SVG…','vector','']].map(([action,label,icon,key])=>
           <MainMenu.Item key={action} onSelect={()=>notify(action)} icon={<Icon name={icon}/>} shortcut={key}>{label}</MainMenu.Item>)}
-        <MainMenu.Item onSelect={()=>notify('aiFlow')} icon={<Icon name="sparkles"/>} shortcut="⇧⌘F">AI 流程图…</MainMenu.Item>
+        <MainMenu.Item onSelect={()=>notify('aiFlow')} icon={<Icon name="sparkles"/>} shortcut="⇧⌘F">AI 流程图对话</MainMenu.Item>
         <MainMenu.Separator/>
         <MainMenu.DefaultItems.SearchMenu/><MainMenu.DefaultItems.CommandPalette/>
         <MainMenu.DefaultItems.Help/><MainMenu.DefaultItems.ClearCanvas/>
         <MainMenu.Separator/><MainMenu.DefaultItems.ToggleTheme/><MainMenu.DefaultItems.ChangeCanvasBackground/>
       </MainMenu>
     </Excalidraw>
+    <div className="compact-flow"><FlowButton/></div>
     {welcome&&<Welcome/>}
   </>
 }
@@ -190,11 +203,66 @@ function undo(shiftKey){
     code:'KeyZ',key:shiftKey?'Z':'z',metaKey:true,shiftKey,bubbles:true,cancelable:true
   }));
 }
-async function addFlow(raw,direction){
-  if (!api || !window.editorReady) throw Error('请等待编辑器加载。');
-  const count=await insertFlow(api,JSON.parse(raw),direction);
-  hideTip();
-  return count;
+function setFlowOpen(open) {
+  chatOpen=open;
+  document.body.classList.toggle('flow-open',open);
+  if (!open) clearTimeout(chatTimer);
+  resizeEditor();
 }
-window.desk={render,output,toast,undo,sample,addFlow};
+function resizeEditor() {
+  clearTimeout(fitTimer);
+  fitTimer=setTimeout(()=>{
+    if (!api || !window.editorReady) return;
+    api.refresh();
+    // On macOS the window resize notification can precede the editor's ResizeObserver.
+    // Render again at the new breakpoint, then fit the active flow in the remaining area.
+    api.updateScene({appState:{},captureUpdate:CaptureUpdateAction.NEVER});
+    const state=api.getAppState();
+    if (fitTarget && !state.editingTextElement && !state.draggingElement && !state.resizingElement) {
+      try {
+        const active=readFlow(api.getSceneElements(),{},fitTarget);
+        if (active) focusFlow(api,active.elements);
+      } catch { /* The user may be replacing or deleting the active chart. */ }
+    }
+    if (!chatOpen) fitTarget='';
+  },110);
+}
+addEventListener('resize',resizeEditor);
+const nextFrame = ()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+const sceneMark = ()=>fingerprint(api.getSceneElements(),api.getAppState());
+async function flow(action,target='',revision='',raw='',direction='TB',commit='') {
+  try {
+    if (!api || !window.editorReady) throw new FlowError('请等待画布加载完成。');
+    if (action==='undo') {
+      if (!lastCommit || commit!==lastCommit.id || lastCommit.mark!==sceneMark() ||
+          document.activeElement?.matches('textarea,input,[contenteditable=true]')) {
+        throw new FlowError('画布已有其他修改。请在画布上用 ⌘Z 逐步撤销。');
+      }
+      const old=lastCommit;
+      lastCommit=null;
+      undo(false);
+      await nextFrame();
+      if (old.mark===sceneMark()) throw new FlowError('请点一下画布后按 ⌘Z 撤销。');
+      target=old.before;
+    }
+    if (action==='apply') {
+      const info=await applyFlow(api,JSON.parse(raw),direction,target,revision);
+      hideTip();
+      fitTarget=info.target;
+      lastCommit={id:commit,before:target,mark:sceneMark()};
+      return JSON.stringify({info,undo:commit});
+    }
+    const active=readFlow(api.getSceneElements(),api.getAppState().selectedElementIds,target);
+    if (action==='locate' || action==='undo') {
+      fitTarget=active?.info.target || '';
+      if (active) focusFlow(api,active.elements);
+    }
+    const canUndo=lastCommit && lastCommit.mark===sceneMark() && lastCommit.id;
+    return JSON.stringify({info:active?.info || null,undo:canUndo || ''});
+  } catch(e) {
+    return JSON.stringify({failure:e instanceof FlowError ? e.message : '无法更新流程图，请检查画布后再试。'});
+  }
+}
+window.desk={render,output,toast,undo,sample,flow,setFlowOpen};
+if (__DESK_TESTING__) window.desk.testScene=()=>api;
 notify('boot');

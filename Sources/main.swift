@@ -13,7 +13,7 @@ final class SketchApp:NSObject,NSApplicationDelegate,NSMenuDelegate {
     }
     func applicationDidFinishLaunching(_ notification:Notification){
         #if TESTING
-        DispatchQueue.main.asyncAfter(deadline:.now()+45){print("Test timed out");exit(1)}
+        DispatchQueue.main.asyncAfter(deadline:.now()+90){print("Test timed out");exit(1)}
         #else
         if let files=try? Storage.fm.contentsOfDirectory(at:Storage.drafts,includingPropertiesForKeys:nil) {
             for file in files where file.pathExtension=="excalidraw" {
@@ -22,8 +22,8 @@ final class SketchApp:NSObject,NSApplicationDelegate,NSMenuDelegate {
         }
         #endif
         if boards.isEmpty {board()}
-        NSApp.activate(ignoringOtherApps:true)
         #if !TESTING
+        NSApp.activate(ignoringOtherApps:true)
         updates.start()
         #endif
     }
@@ -62,7 +62,7 @@ final class SketchApp:NSObject,NSApplicationDelegate,NSMenuDelegate {
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
         }catch {NSApp.presentError(error)}
     }
-    func perform(_ action:String,board doc:Board?){
+    @MainActor func perform(_ action:String,board doc:Board?){
         switch action {
         case "new":board()
         case "open":
@@ -74,6 +74,7 @@ final class SketchApp:NSObject,NSApplicationDelegate,NSMenuDelegate {
         case "save","saveAs":doc?.save(asNew:action=="saveAs")
         case "aiFlow":doc?.showFlowPanel()
         case "undo","redo":
+            if doc?.flowPanel?.handleUndo(redo:action=="redo") == true { return }
             if let sheet=doc?.window.attachedSheet {
                 let manager = sheet.firstResponder?.undoManager
                 if action=="redo" { manager?.redo() } else { manager?.undo() }
@@ -95,7 +96,7 @@ final class SketchApp:NSObject,NSApplicationDelegate,NSMenuDelegate {
         default: break
         }
     }
-    @objc func clicked(_ item:NSMenuItem){
+    @MainActor @objc func clicked(_ item:NSMenuItem){
         if let url=item.representedObject as? URL {open(url)}
         else if let action=item.representedObject as? String { perform(action,board:active) }
     }
@@ -135,7 +136,7 @@ final class SketchApp:NSObject,NSApplicationDelegate,NSMenuDelegate {
         item(app,"退出 Excalidraw","terminate:","q")
         let file=add("文件")
         item(file,"新建画稿","new","n");item(file,"打开…","open","o")
-        item(file,"AI 流程图…","aiFlow","f",[.command,.shift])
+        item(file,"显示或隐藏 AI 流程图对话","aiFlow","f",[.command,.shift])
         let recentItem=NSMenuItem()
         recent.delegate=self;recentItem.submenu=recent;file.addItem(recentItem)
         file.addItem(.separator())
@@ -168,6 +169,10 @@ final class SketchApp:NSObject,NSApplicationDelegate,NSMenuDelegate {
 }
 let app=NSApplication.shared
 let delegate=SketchApp()
+#if TESTING
+app.setActivationPolicy(.accessory)
+#else
 app.setActivationPolicy(.regular)
+#endif
 app.delegate=delegate
 app.run()
